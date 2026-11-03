@@ -96,12 +96,14 @@ async def test_create_tunnel_uses_configured_cloudflared_image(monkeypatch, imag
 
     settings = Settings(
         _env_file=None,
-        DOCKFLARE_BASIC_AUTH_USER="",
-        DOCKFLARE_BASIC_AUTH_PASSWORD="",
+        DOCKFLARE_BASIC_AUTH_USER="admin",
+        DOCKFLARE_BASIC_AUTH_PASSWORD="secret",
     )
     monkeypatch.setattr(tunnels_api, "get_settings", lambda: settings)
     transport = ASGITransport(app=create_app(settings))
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport, base_url="http://test", auth=("admin", "secret")
+    ) as client:
         response = await client.post("/api/v1/tunnels", json={"name": "demo"})
 
     assert response.status_code == 200
@@ -116,8 +118,18 @@ async def test_update_ingress_normalizes_url_hostname(monkeypatch) -> None:
     monkeypatch.setattr(tunnels_api, "get_cf_client", lambda: fake_cf)
     monkeypatch.setattr(tunnels_api, "get_cf_tunnel_cache", lambda: FakeTunnelCache())
 
-    transport = ASGITransport(app=create_app(Settings(_env_file=None)))
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    transport = ASGITransport(
+        app=create_app(
+            Settings(
+                _env_file=None,
+                DOCKFLARE_BASIC_AUTH_USER="admin",
+                DOCKFLARE_BASIC_AUTH_PASSWORD="secret",
+            )
+        )
+    )
+    async with AsyncClient(
+        transport=transport, base_url="http://test", auth=("admin", "secret")
+    ) as client:
         response = await client.put(
             "/api/v1/tunnels/tun-1/ingress",
             json=[{"hostname": "https://app.example.com", "service": "http://web:3000"}],

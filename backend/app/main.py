@@ -22,6 +22,8 @@ logger = structlog.get_logger()
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup and shutdown logic."""
     settings: Settings = app.state.settings
+    if not settings.basic_auth_user or not settings.basic_auth_password:
+        raise RuntimeError("Set DOCKFLARE_BASIC_AUTH_USER and DOCKFLARE_BASIC_AUTH_PASSWORD")
     setup_logging(settings.log_level)
     logger.info("dockflare.starting", host=settings.host, port=settings.port)
     yield
@@ -46,13 +48,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Middleware (order matters — outermost first)
     app.add_middleware(RequestIDMiddleware)
-    if settings.basic_auth_user and settings.basic_auth_password:
-        app.add_middleware(
-            BasicAuthMiddleware,
-            username=settings.basic_auth_user,
-            password=settings.basic_auth_password,
-            exempt_paths={"/api/v1/health"},
-        )
+    app.add_middleware(
+        BasicAuthMiddleware,
+        username=settings.basic_auth_user,
+        password=settings.basic_auth_password,
+        exempt_paths={"/api/v1/health"},
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

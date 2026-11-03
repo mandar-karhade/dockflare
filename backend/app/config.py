@@ -7,6 +7,7 @@ from pathlib import Path
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
+PROJECT_ENV = Path(__file__).resolve().parents[2] / ".env"
 DEFAULT_CLOUDFLARED_IMAGE = "cloudflare/cloudflared:2026.8.3"
 
 
@@ -56,7 +57,7 @@ class Settings(BaseSettings):
     # CORS (dev only)
     cors_origins: list[str] = ["http://localhost:5173"]
 
-    model_config = {"env_prefix": "TM_", "env_file": ".env", "extra": "ignore"}
+    model_config = {"env_prefix": "TM_", "env_file": PROJECT_ENV, "extra": "ignore"}
 
     def get_master_key(self) -> bytes:
         """Resolve master key from file or hex env var."""
