@@ -109,7 +109,9 @@ async def test_create_route_happy_path(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [False, True])
 async def test_delete_route(
+    moved: bool,
     db_session: AsyncSession,
     vault: VaultService,
     fake_cf: FakeCloudflareClient,
@@ -124,11 +126,15 @@ async def test_delete_route(
         target_port=3000,
     )
 
+    if moved:
+        await fake_cf.update_dns_record(
+            "zone-1", route.cf_dns_record_id, content="other.cfargotunnel.com"
+        )
     await route_svc.delete(route.id)
 
-    # DNS record gone
+    # Preserve a reassigned record, even if its ID is still in the database.
     records = await fake_cf.list_dns_records("zone-1", name="del.example.com")
-    assert len(records) == 0
+    assert [r["content"] for r in records] == (["other.cfargotunnel.com"] if moved else [])
 
     # DB row gone
     with pytest.raises(NotFoundError):

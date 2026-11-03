@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
@@ -49,3 +50,11 @@ class ConflictResult:
     )
     existing_record: dict[str, object] | None = None
     existing_route_id: int | None = None
+
+
+def owns_tunnel_cname(record: dict[str, Any], tunnel_id: str) -> bool:
+    return (
+        record.get("type") == "CNAME"
+        and (record.get("content") or "").lower().rstrip(".")
+        == f"{tunnel_id.lower()}.cfargotunnel.com"
+    )

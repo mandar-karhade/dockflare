@@ -539,8 +539,8 @@ const DashboardView = () => {
   });
 
   const saveIngressMut = useMutation({
-    mutationFn: ({ tunnelId, rules }: { tunnelId: string; rules: ReturnType<typeof toApiRoute>[] }) =>
-      apiFetch(`/tunnels/${tunnelId}/ingress`, { method: "PUT", body: JSON.stringify(rules) }),
+    mutationFn: ({ tunnelId, ...edit }: { tunnelId: string; original: TunnelRoute | null; replacement: TunnelRoute | null }) =>
+      apiFetch(`/tunnels/${tunnelId}/ingress`, { method: "PUT", body: JSON.stringify(edit) }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["dashboard"] }); },
   });
 
@@ -579,30 +579,15 @@ const DashboardView = () => {
   const updateDraft = (key: string, initial: EditableRoute, patch: Partial<EditableRoute>) => {
     setRouteDrafts((current) => ({ ...current, [key]: { ...(current[key] ?? initial), ...patch } }));
   };
-  const saveRoute = (routeKey: string, tunnelId: string, originalService: string, route: EditableRoute) => {
-    const next = getTunnelRoutes(tunnelId)
-      .filter((item) => item.service !== originalService && item.service !== route.service)
-      .map((item) => toApiRoute({ hostname: item.hostname, service: item.service, path: item.path ?? "" }));
-    if (route.hostname.trim() && route.service.trim()) next.push(toApiRoute(route));
+  const saveRoute = (routeKey: string, tunnelId: string, original: TunnelRoute | null, draft: EditableRoute | null) => {
+    const replacement = draft ? toApiRoute(draft) : null;
     setSavingRouteKey(routeKey);
     saveIngressMut.mutate(
-      { tunnelId, rules: next },
+      { tunnelId, original, replacement },
       {
         onSuccess: () => setEditingRouteKey((current) => (current === routeKey ? null : current)),
         onSettled: () => setSavingRouteKey((current) => (current === routeKey ? null : current)),
       },
-    );
-  };
-  const deleteRoute = (routeKey: string, tunnelId: string, originalService: string) => {
-    setSavingRouteKey(routeKey);
-    saveIngressMut.mutate(
-      {
-        tunnelId,
-        rules: getTunnelRoutes(tunnelId)
-          .filter((item) => item.service !== originalService)
-          .map((item) => toApiRoute({ hostname: item.hostname, service: item.service, path: item.path ?? "" })),
-      },
-      { onSettled: () => setSavingRouteKey((current) => (current === routeKey ? null : current)) },
     );
   };
   const startEditing = (routeKey: string) => {
@@ -639,6 +624,7 @@ const DashboardView = () => {
         </div>
       </div>
 
+      {saveIngressMut.error && <p role="alert" className="text-destructive">{saveIngressMut.error.message}</p>}
       {/* Main table */}
       <div className="overflow-auto rounded-lg border" style={{ maxHeight: "calc(100vh - 120px)" }}>
         <table className="w-full text-sm">
@@ -661,7 +647,7 @@ const DashboardView = () => {
 
               return containers.map((c, idx) => {
                 const target = c.target_service_url ?? defaultTarget(c);
-                const route = tunnel ? getTunnelRoutes(tunnel.tunnel_id).find((item) => item.service === target) : null;
+                const route = tunnel ? getTunnelRoutes(tunnel.tunnel_id).find((item) => item.service === target && (!c.hostname || item.hostname === c.hostname)) ?? null : null;
                 const initial: EditableRoute = { hostname: c.hostname ?? route?.hostname ?? "", service: route?.service ?? target, path: route?.path ?? "" };
                 const draftKey = tunnel ? `${tunnel.tunnel_id}:${c.container_id}` : c.container_id;
                 const draft = getDraft(draftKey, initial);
@@ -707,11 +693,11 @@ const DashboardView = () => {
                         {tunnel ? (
                           <div className="flex items-center gap-0.5">
                           {isEditing ? (
-                            <ActionIcon label={isSaving ? "Saving route" : "Save route"} icon={Check} busy={isSaving} disabled={isSaving} onClick={() => { saveRoute(draftKey, tunnel.tunnel_id, initial.service, draft); }} />
+                            <ActionIcon label={isSaving ? "Saving route" : "Save route"} icon={Check} busy={isSaving} disabled={isSaving || !draft.hostname.trim() || !draft.service.trim()} onClick={() => { saveRoute(draftKey, tunnel.tunnel_id, route, draft); }} />
                           ) : (
                             <ActionIcon label="Edit route" icon={Pencil} onClick={() => { startEditing(draftKey); }} />
                           )}
-                          <ActionIcon label="Delete route" icon={Trash2} tone="danger" disabled={isSaving} onClick={() => { deleteRoute(draftKey, tunnel.tunnel_id, initial.service); }} />
+                          <ActionIcon label="Delete route" icon={Trash2} tone="danger" disabled={isSaving || !route} onClick={() => { saveRoute(draftKey, tunnel.tunnel_id, route, null); }} />
                           <span className="mx-0.5 h-4 border-l" aria-hidden="true" />
                           <ActionIcon label="Export tunnel configuration" icon={Download} onClick={() => { void handleExport(tunnel.tunnel_id); }} />
                           <ActionIcon label={refreshTunnelMut.isPending ? "Refreshing tunnel status" : "Refresh tunnel status"} icon={RefreshCw} busy={refreshTunnelMut.isPending} disabled={refreshTunnelMut.isPending} onClick={() => { refreshTunnelMut.mutate(tunnel.tunnel_id); }} />
@@ -765,11 +751,11 @@ const DashboardView = () => {
                     <td className="sticky right-0 w-44 min-w-44 bg-background px-2 py-1.5 align-top">
                       <div className="flex items-center gap-0.5">
                         {isEditing ? (
-                          <ActionIcon label={isSaving ? "Saving route" : "Save route"} icon={Check} busy={isSaving} disabled={isSaving} onClick={() => { saveRoute(draftKey, t.tunnel_id, initial.service, draft); }} />
+                          <ActionIcon label={isSaving ? "Saving route" : "Save route"} icon={Check} busy={isSaving} disabled={isSaving || !draft.hostname.trim() || !draft.service.trim()} onClick={() => { saveRoute(draftKey, t.tunnel_id, r, draft); }} />
                         ) : (
                           <ActionIcon label="Edit route" icon={Pencil} onClick={() => { startEditing(draftKey); }} />
                         )}
-                        <ActionIcon label="Delete route" icon={Trash2} tone="danger" disabled={isSaving} onClick={() => { deleteRoute(draftKey, t.tunnel_id, initial.service); }} />
+                        <ActionIcon label="Delete route" icon={Trash2} tone="danger" disabled={isSaving} onClick={() => { saveRoute(draftKey, t.tunnel_id, r, null); }} />
                       </div>
                     </td>
                   )}

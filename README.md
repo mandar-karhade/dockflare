@@ -164,7 +164,7 @@ Updating Dockflare or restarting an existing container does **not** change that 
 
 **Editing routes:** Click "Edit" on a tunnel to modify its ingress rules. The service picker dropdown shows all running Docker containers with their ports.
 
-**Token rotation:** Click "Recreate" — this exports the config, deletes the old tunnel, creates a new one with the same routes, updates DNS, and spawns a new sidecar. Brief downtime during the switch.
+**Tunnel recreation.** Recreate saves the complete Cloudflare configuration before it stops the connector or deletes the tunnel. The switch to the replacement tunnel causes downtime. If a later step fails, look for the newest matching `tunnel-recovery-*.json` beside the backend database (in `/app/data` under Docker). The file contains the original tunnel ID, name, and full `config` object. To recover, apply that object to the replacement tunnel, reconnect its connector, and verify each DNS target. Recovery files are private to the backend user and retained across retries.
 
 **Backup/migration:** "Export" downloads a JSON config. "Import" creates a new tunnel from that config. Use this to move tunnels between servers.
 
