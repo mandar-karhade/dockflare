@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir uv
 
 WORKDIR /app
 COPY pyproject.toml ./
+COPY server-inventory.json ./server-inventory.json
 RUN uv pip install --system ".[dev]"
 
 EXPOSE 8088

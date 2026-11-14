@@ -14,6 +14,7 @@ RUN useradd --system --uid 1001 --home /app --shell /sbin/nologin tm
 WORKDIR /app
 COPY --from=pydeps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=pydeps /usr/local/bin /usr/local/bin
+COPY server-inventory.json ./server-inventory.json
 COPY backend/app ./app
 COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./

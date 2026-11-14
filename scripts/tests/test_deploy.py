@@ -76,6 +76,13 @@ class DeployTests(unittest.TestCase):
             (self.seed / folder).mkdir(parents=True)
         (self.seed / ".gitignore").write_text(".env\npackage-lock.json\n")
         (self.seed / "docker/compose.yml").write_text("services: {}\n")
+        shutil.copy2(
+            DEPLOY_SCRIPT.parent / "server-inventory.json", self.seed / "server-inventory.json"
+        )
+        shutil.copy2(
+            DEPLOY_SCRIPT.parent / "backend/app/server_inventory.py",
+            self.seed / "backend/app/server_inventory.py",
+        )
         self.set_marker("main")
         self.commit("Main fixture")
         self.git(self.seed, "branch", "main")
@@ -103,7 +110,7 @@ class DeployTests(unittest.TestCase):
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "TMPDIR": str(self.scratch),
             "DEPLOY_TEST_LOG": str(self.log),
-            "DOCKFLARE_HOST": "deployer@example.invalid",
+            "DOCKFLARE_HOST": "deployer@192.168.0.171",
             "DOCKFLARE_APP_DIR": "",
         }
 
@@ -157,7 +164,7 @@ class DeployTests(unittest.TestCase):
                 self.assertIn("Branch: origin/main", result.stdout)
                 self.assertIn(self.git(self.seed, "rev-parse", "main"), result.stdout)
                 self.assertIn(
-                    "Host: deployer@example.invalid:/home/deployer/dockflare", result.stdout
+                    "Host: deployer@192.168.0.171:/home/deployer/dockflare", result.stdout
                 )
                 self.assertEqual(
                     next(c for c in calls if c["command"] == "scp")["config"],
@@ -249,6 +256,22 @@ elif "cloudflared" in args:
         self.assertTrue((app / "connector-started").exists())
         self.assertIn("HTTPS verified", remote.stdout)
         self.assertEqual((app / ".deployed-revision").read_text(), "release-commit\n")
+
+    def test_unknown_ip_stops_before_any_remote_command(self):
+        for mode in ([], ["--setup"], ["--sync-only"]):
+            result, calls = self.run_deploy("--host", "deployer@192.168.0.191", *mode)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("No inventory entry for 192.168.0.191", result.stderr)
+            self.assertEqual(calls, [])
+
+    def test_selected_branch_must_contain_inventory_entry(self):
+        (self.seed / "server-inventory.json").write_text("{}")
+        self.commit("Remove deployment target from inventory")
+        self.git(self.seed, "push", "origin", "HEAD:dev")
+        result, calls = self.run_deploy("--dev")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Selected branch has no valid inventory entry", result.stderr)
+        self.assertEqual(calls, [])
 
     def test_conflicting_flags_fail_before_remote_access(self):
         for flags in (("--dev", "--main"), ("--main", "--dev")):
