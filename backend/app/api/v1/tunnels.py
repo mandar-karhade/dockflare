@@ -3,19 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
+import platform
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx as _httpx
+import structlog
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, field_validator
 
 from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_settings
 from app.clients.cloudflare.models import owns_tunnel_cname
+from app.core import labels as lbl
 from app.utils.strings import is_valid_hostname
+
+logger = structlog.get_logger()
 
 router = APIRouter(prefix="/tunnels", tags=["tunnels"])
 
@@ -61,16 +69,13 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
     raw_tunnels = await client.list_tunnels(account_id)
 
     # Detect this server's public IP and architecture
-    import platform
-    import httpx as _httpx
-
     local_public_ip: str | None = None
     try:
         async with _httpx.AsyncClient(timeout=5) as http:
             resp = await http.get("https://api.ipify.org")
             local_public_ip = resp.text.strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("tunnels.public_ip_lookup_failed", error=str(exc))
 
     # Map host arch to cloudflared's arch naming
     machine = platform.machine()  # x86_64, aarch64, arm64, etc.
@@ -81,10 +86,6 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
     from app.clients.docker.helpers import get_compose_identity, get_container_name, get_networks
 
     docker = get_docker_client()
-    from app.core import labels as lbl
-
-    import base64
-    import json as json_mod
 
     all_containers = await docker.list_containers()
 
@@ -121,10 +122,10 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
             if token_value:
                 try:
                     decoded = base64.b64decode(token_value + "==")
-                    token_data = json_mod.loads(decoded)
+                    token_data = json.loads(decoded)
                     tunnel_uuid = token_data.get("t", "")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("tunnels.sidecar_token_decode_failed", error=str(exc))
 
         if tunnel_uuid:
             local_sidecar_info[tunnel_uuid] = {
@@ -149,7 +150,11 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
             if not connector_arch:
                 connector_arch = connector.get("arch")
             if not origin_ip:
-                origin_ip = connector.get("conns", [{}])[0].get("origin_ip") if connector.get("conns") else None
+                origin_ip = (
+                    connector.get("conns", [{}])[0].get("origin_ip")
+                    if connector.get("conns")
+                    else None
+                )
             for c in connector.get("conns", []):
                 conns.append(c)
 
@@ -157,8 +162,8 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
         try:
             config = await client.get_tunnel_config(account_id, tunnel_id)
             ingress_rules = config.get("config", {}).get("ingress", [])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("tunnels.get_config_failed", tunnel_id=tunnel_id, error=str(exc))
 
         sidecar = local_sidecar_info.get(tunnel_id)
 
@@ -172,7 +177,9 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
             machine_id = "unknown"
 
         # Is local = sidecar running here, or IP+arch matches this server
-        ip_matches = origin_ip is not None and local_public_ip is not None and origin_ip == local_public_ip
+        ip_matches = (
+            origin_ip is not None and local_public_ip is not None and origin_ip == local_public_ip
+        )
         arch_matches = connector_arch is not None and connector_arch == local_arch
         is_local = sidecar is not None or (ip_matches and arch_matches)
 
@@ -185,38 +192,43 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
             svc_name = svc_parts.split(":")[0]
             port = svc_parts.split(":")[-1].split("/")[0] if ":" in svc_parts else ""
 
-            ingress.append({
-                "hostname": hostname or "(catch-all)",
-                "service": svc_url,
-                "path": r.get("path"),
-                "target_service_name": svc_name,
-                "target_port": port,
-            })
+            ingress.append(
+                {
+                    "hostname": hostname or "(catch-all)",
+                    "service": svc_url,
+                    "path": r.get("path"),
+                    "target_service_name": svc_name,
+                    "target_port": port,
+                }
+            )
 
-        tunnels.append({
-            "tunnel_id": tunnel_id,
-            "name": t["name"],
-            "created_at": t.get("created_at", ""),
-            "status": "connected" if conns else "disconnected",
-            "connections": len(conns),
-            "origin_ip": origin_ip,
-            "arch": connector_arch,
-            "connection_details": [
-                {"colo": c.get("colo_name", "?"), "id": c.get("id", "")[:8]}
-                for c in conns
-            ],
-            "ingress": ingress,
-            "route_count": len([r for r in ingress_rules if "hostname" in r]),
-            "is_local": is_local,
-            "machine": machine_id,
-            # Sidecar info at the tunnel level (not per-route)
-            "sidecar": {
-                "name": sidecar["sidecar_name"],
-                "project": sidecar["compose_project"],
-                "networks": sidecar["networks"],
-                "status": sidecar["status"],
-            } if sidecar else None,
-        })
+        tunnels.append(
+            {
+                "tunnel_id": tunnel_id,
+                "name": t["name"],
+                "created_at": t.get("created_at", ""),
+                "status": "connected" if conns else "disconnected",
+                "connections": len(conns),
+                "origin_ip": origin_ip,
+                "arch": connector_arch,
+                "connection_details": [
+                    {"colo": c.get("colo_name", "?"), "id": c.get("id", "")[:8]} for c in conns
+                ],
+                "ingress": ingress,
+                "route_count": len([r for r in ingress_rules if "hostname" in r]),
+                "is_local": is_local,
+                "machine": machine_id,
+                # Sidecar info at the tunnel level (not per-route)
+                "sidecar": {
+                    "name": sidecar["sidecar_name"],
+                    "project": sidecar["compose_project"],
+                    "networks": sidecar["networks"],
+                    "status": sidecar["status"],
+                }
+                if sidecar
+                else None,
+            }
+        )
 
     # Build machine summary
     machines: dict[str, int] = {}
@@ -333,8 +345,8 @@ async def _delete_tunnel(tunnel_id: str) -> dict[str, Any]:
         try:
             await docker.stop_container(cid)
             await docker.remove_container(cid, force=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("tunnels.sidecar_cleanup_failed", container_id=cid, error=str(exc))
 
     # Delete DNS records for this tunnel's ingress
     try:
@@ -358,8 +370,8 @@ async def _delete_tunnel(tunnel_id: str) -> dict[str, Any]:
                         if owns_tunnel_cname(r, tunnel_id):
                             await client.delete_dns_record(zone_id, r["id"])
                     break
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("tunnels.dns_cleanup_failed", tunnel_id=tunnel_id, error=str(exc))
 
     # Delete the tunnel from CF
     await client.delete_tunnel(account_id, tunnel_id)
@@ -651,8 +663,8 @@ async def export_tunnel_config(tunnel_id: str) -> dict[str, Any]:
     try:
         config = await client.get_tunnel_config(account_id, tunnel_id)
         ingress_rules = config.get("config", {}).get("ingress", [])
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("tunnels.export_config_failed", tunnel_id=tunnel_id, error=str(exc))
 
     # Strip catch-all for export (it's auto-added on import)
     exportable_rules = [r for r in ingress_rules if "hostname" in r]
@@ -661,7 +673,7 @@ async def export_tunnel_config(tunnel_id: str) -> dict[str, Any]:
         "version": 1,
         "tunnel_name": tunnel["name"],
         "tunnel_id": tunnel_id,
-        "exported_at": __import__("datetime").datetime.now(__import__("datetime").UTC).isoformat(),
+        "exported_at": datetime.now(UTC).isoformat(),
         "ingress": exportable_rules,
     }
 
@@ -723,7 +735,8 @@ async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
             for rec in existing:
                 if rec.get("type") in ("CNAME", "A", "AAAA"):
                     await client.update_dns_record(
-                        zone_id, rec["id"],
+                        zone_id,
+                        rec["id"],
                         record_type="CNAME",
                         content=cname_target,
                         proxied=True,

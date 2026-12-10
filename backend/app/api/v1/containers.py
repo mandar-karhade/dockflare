@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import structlog
 from fastapi import APIRouter
 
 from app.api.deps import get_cf_client, get_docker_client
@@ -14,6 +15,8 @@ from app.clients.docker.helpers import (
     get_networks,
     is_managed,
 )
+
+logger = structlog.get_logger()
 
 router = APIRouter(prefix="/containers", tags=["containers"])
 
@@ -46,10 +49,14 @@ async def list_containers() -> dict[str, Any]:
                             svc_host = svc_key.split(":")[0]
                             if svc_host != svc_key:
                                 service_routes.setdefault(svc_host, []).append(hostname)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as exc:
+                    logger.debug(
+                        "containers.tunnel_config_lookup_failed",
+                        tunnel_id=t.get("id"),
+                        error=str(exc),
+                    )
+    except Exception as exc:
+        logger.warning("containers.cf_route_lookup_failed", error=str(exc))
 
     projects: dict[str, list[dict[str, Any]]] = {}
     standalone: list[dict[str, Any]] = []

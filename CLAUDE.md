@@ -7,38 +7,27 @@ Before answering any question, reason step by step. Many questions contain subtl
 
 ## Repository State
 
-This repo currently contains **only `docs/`** — a complete design spec for a self-hosted Cloudflare Tunnel Manager. No backend, frontend, Docker, or test code has been scaffolded yet. When asked to implement, start from `docs/11-implementation-plan.md` (phased roadmap) and `docs/12-project-structure.md` (directory layout).
+Dockflare is an active full-stack self-hosted Cloudflare Tunnel & Docker management plane:
 
-**Do not invent code that contradicts the docs.** The docs are opinionated and internally consistent; implement what's written, flag disagreements as follow-ups.
+- **Backend (`backend/`):** Python 3.12+, FastAPI, SQLModel + SQLAlchemy, Alembic, `httpx`, `docker` SDK, `cryptography`, `structlog`, `tenacity`, `pytest`, `ruff`, `mypy`
+- **Frontend (`frontend/`):** React 18 / TypeScript / TanStack Query / Tailwind CSS / Vite / Vitest (`npm`)
+- **Deploy (`docker/`, `deploy.sh`, `server-inventory.json`):** Docker Compose + `tecnativa/docker-socket-proxy` + Nginx + Cloudflare Tunnel HTTPS deployment validated against `server-inventory.json`
+- **Design specs (`docs/design/`):** Original 14-document architecture and roadmap specification
 
-## Authoritative Documents (read in this order)
+### Git & PR Workflow
+- Branch feature/bugfix/improvement PRs from **`dev`** (`branch → dev`), then release `dev → main`.
+- Before opening a PR, run backend (`pytest`, `scripts/tests`, `ruff check`, `ruff format --check`, `mypy`) and frontend (`npm run typecheck`, `npm run lint`, `npm test -- --run`, `npm run build`).
 
-1. `docs/README.md` — what and why
-2. `docs/14-claude-code-guide.md` — working principles for coding agents (phases, fakes-before-reals, audit-everything)
-3. `docs/11-implementation-plan.md` — phased build order with acceptance criteria
-4. `docs/12-project-structure.md` — directory layout, `pyproject.toml` shape, naming conventions, dependency direction rules
-5. `docs/01-architecture.md` — component topology and data flows
+## Authoritative Design Docs (`docs/design/`)
 
-Deep-dives pulled in per-phase: `02-data-model.md`, `03-cloudflare-integration.md`, `04-docker-integration.md`, `05-api-specification.md`, `06-rotation-engine.md`, `07-reconciliation.md`, `08-security.md`, `09-frontend-spec.md`, `10-deployment.md`, `13-testing-strategy.md`.
+`01-architecture.md`, `02-data-model.md`, `03-cloudflare-integration.md`, `04-docker-integration.md`, `05-api-specification.md`, `06-rotation-engine.md`, `07-reconciliation.md`, `08-security.md`, `09-frontend-spec.md`, `10-deployment.md`, `11-implementation-plan.md`, `12-project-structure.md`, `13-testing-strategy.md`, `14-claude-code-guide.md`.
 
-## Intended Stack
+## Common Commands (see `Makefile`)
 
-- **Backend:** Python 3.12+, FastAPI, Pydantic v2, SQLModel + SQLAlchemy, Alembic, APScheduler, `httpx`, `docker` SDK, `cryptography`, `structlog`, `tenacity`
-- **DB:** SQLite (WAL mode, FK pragma on via `event.listen`), Litestream replication to R2/S3
-- **Frontend:** React 18+ / TypeScript / TanStack Query / shadcn/ui / Tailwind / Vite (pnpm)
-- **Deploy:** Docker Compose + `tecnativa/docker-socket-proxy` + Docker secrets
-- **Tunnel runtime:** per-container `cloudflare/cloudflared` sidecars (token-based, remotely-managed config)
-
-## Planned Commands (wired in `Makefile` during Phase 0)
-
-Targets per `docs/14-claude-code-guide.md`: `dev`, `test`, `lint`, `typecheck`, `build`, `db-migrate`, `db-reset`. Underlying tools:
-
-- Lint/format: `ruff format` + `ruff check` with `select = ["E","F","I","UP","B","SIM","ASYNC","S"]`, line length 100
-- Typecheck: `mypy` strict (Python), `@typescript-eslint/strict-type-checked` (TS)
-- Tests: `pytest` with `asyncio_mode = "auto"`; tests mirror source (`app/services/foo.py` → `tests/unit/services/test_foo.py`). Run one with `pytest tests/unit/services/test_foo.py::test_name`.
-- Migrations: `alembic upgrade head` / `alembic revision --autogenerate`
-- Frontend: `pnpm install`, `pnpm build`, `pnpm dev`
-- E2E: Playwright (see `docs/13-testing-strategy.md`)
+- Backend tests: `.venv/bin/pytest` and `.venv/bin/python -m unittest discover -s scripts/tests`
+- Backend lint/format/typecheck: `.venv/bin/ruff check backend`, `.venv/bin/ruff format --check backend`, `.venv/bin/mypy backend/app`
+- Frontend checks (in `frontend/`): `npm run typecheck`, `npm run lint`, `npm test -- --run`, `npm run build`
+- Local dev: `make dev-backend` / `make dev-frontend` (Vite supports `DOCKFLARE_API_TARGET` and `DOCKFLARE_DEV_BASIC_AUTH` for proxying to a local backend)
 
 ## Non-Negotiable Architectural Rules
 

@@ -8,6 +8,7 @@ import platform
 from typing import Any
 
 import httpx as _httpx
+import structlog
 from fastapi import APIRouter
 
 from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_docker_client
@@ -18,6 +19,8 @@ from app.clients.docker.helpers import (
     get_networks,
 )
 from app.core import labels as lbl
+
+logger = structlog.get_logger()
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -51,8 +54,8 @@ async def get_dashboard() -> dict[str, Any]:
         async with _httpx.AsyncClient(timeout=5) as http:
             resp = await http.get("https://api.ipify.org")
             local_public_ip = resp.text.strip()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("dashboard.public_ip_lookup_failed", error=str(exc))
     machine = platform.machine()
     local_arch = "linux_amd64" if machine in ("x86_64", "AMD64") else f"linux_{machine}"
 
@@ -88,8 +91,8 @@ async def get_dashboard() -> dict[str, Any]:
                     decoded = base64.b64decode(token_val + "==")
                     token_data = json_mod.loads(decoded)
                     tunnel_uuid = token_data.get("t", "")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("dashboard.sidecar_token_decode_failed", error=str(exc))
         if tunnel_uuid:
             # Use tunnel-manager labels for project if available, fall back to compose labels
             tm_project = clabels.get(lbl.TARGET_PROJECT)
@@ -141,11 +144,13 @@ async def get_dashboard() -> dict[str, Any]:
             if "hostname" not in r:
                 continue
             svc_url = r.get("service", "")
-            routes.append({
-                "hostname": r["hostname"],
-                "service": svc_url,
-                "path": r.get("path"),
-            })
+            routes.append(
+                {
+                    "hostname": r["hostname"],
+                    "service": svc_url,
+                    "path": r.get("path"),
+                }
+            )
 
         tunnel_map[tid] = {
             "tunnel_id": tid,
@@ -161,7 +166,9 @@ async def get_dashboard() -> dict[str, Any]:
                 "project": sidecar["project"],
                 "networks": sidecar["networks"],
                 "status": sidecar["status"],
-            } if sidecar else None,
+            }
+            if sidecar
+            else None,
         }
 
     # Build project-centric view from containers
@@ -224,7 +231,11 @@ async def get_dashboard() -> dict[str, Any]:
             # Try to match to a container in the sidecar's project
             if sidecar_project and sidecar_project in projects:
                 for c in projects[sidecar_project]["containers"]:
-                    if c["service"] == svc_name or c["name"].endswith(f"-{svc_name}-1") or c["name"].endswith(f"_{svc_name}_1"):
+                    if (
+                        c["service"] == svc_name
+                        or c["name"].endswith(f"-{svc_name}-1")
+                        or c["name"].endswith(f"_{svc_name}_1")
+                    ):
                         c["hostname"] = route["hostname"]
                         c["target_service_url"] = svc_url
                         c["tunnel_name"] = tinfo["name"]
