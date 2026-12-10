@@ -107,7 +107,7 @@ The production Compose stack publishes no host ports. Open the server's HTTPS
 hostname from `server-inventory.json`. Cloudflare Tunnel connects to
 `http://frontend:80` over the private Docker network. HTTP requests to that
 hostname redirect to HTTPS.
-Only localhost, private RFC1918 networks, `98.40.139.139`, and `2601:2c3:c37e:7c50:145e:92ce:290a:1ba2` are allowed through the reverse proxy.
+Only localhost, private RFC1918 networks, and any optional comma-separated IPs/CIDRs configured via `DOCKFLARE_ALLOWED_IPS` are allowed through the reverse proxy.
 
 ### 3. Run setup
 
