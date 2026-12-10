@@ -6,14 +6,16 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.deps import close_clients
 from app.api.middleware import BasicAuthMiddleware, RequestIDMiddleware
 from app.api.static import router as static_router
 from app.api.v1.router import api_router
 from app.config import Settings
+from app.core.errors import CFAPIError, ConflictError, DockerError, NotFoundError, TMError
 from app.logging_setup import setup_logging
 
 logger = structlog.get_logger()
@@ -65,6 +67,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Domain exception handlers
+    @app.exception_handler(NotFoundError)
+    async def _handle_not_found(_request: Request, exc: NotFoundError) -> JSONResponse:
+        return JSONResponse({"detail": exc.detail}, status_code=404)
+
+    @app.exception_handler(ConflictError)
+    async def _handle_conflict(_request: Request, exc: ConflictError) -> JSONResponse:
+        return JSONResponse({"detail": exc.detail}, status_code=409)
+
+    @app.exception_handler(CFAPIError)
+    async def _handle_cf_error(_request: Request, exc: CFAPIError) -> JSONResponse:
+        logger.warning("cloudflare.api_error", cf_code=exc.cf_code, detail=exc.detail)
+        return JSONResponse({"detail": f"Cloudflare API error: {exc.detail}"}, status_code=502)
+
+    @app.exception_handler(DockerError)
+    async def _handle_docker_error(_request: Request, exc: DockerError) -> JSONResponse:
+        logger.warning("docker.api_error", detail=exc.detail)
+        return JSONResponse({"detail": f"Docker error: {exc.detail}"}, status_code=502)
+
+    @app.exception_handler(TMError)
+    async def _handle_tm_error(_request: Request, exc: TMError) -> JSONResponse:
+        logger.error("dockflare.domain_error", detail=exc.detail)
+        return JSONResponse({"detail": exc.detail}, status_code=500)
 
     # API routes
     app.include_router(api_router)

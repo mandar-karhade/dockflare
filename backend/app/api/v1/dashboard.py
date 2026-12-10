@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json as json_mod
 import socket
 from pathlib import Path
@@ -19,9 +18,9 @@ from app.clients.docker.helpers import (
     get_exposed_ports,
     get_networks,
 )
-from app.core import labels as lbl
 from app.server_inventory import infer_synonym_from_name, load_inventory_map
 from app.services.host_info import get_local_arch, get_local_public_ip
+from app.services.sidecar_discovery import discover_local_sidecars, parse_connectors
 
 logger = structlog.get_logger()
 
@@ -89,43 +88,7 @@ async def get_dashboard() -> dict[str, Any]:
     local_host_id = _resolve_local_host_id(inventory, local_public_ip)
     local_machine_key = f"{local_public_ip or 'local'}::{local_host_id}"
 
-    # Map tunnel_id -> sidecar container info (from local cloudflared containers)
-    local_sidecar_for_tunnel: dict[str, dict[str, Any]] = {}
-    for attrs in all_containers:
-        img = attrs.get("Config", {}).get("Image", "")
-        if "cloudflared" not in img.lower():
-            continue
-        clabels = attrs.get("Config", {}).get("Labels", {})
-        tunnel_uuid = clabels.get(lbl.TUNNEL_CF_ID, "")
-        if not tunnel_uuid:
-            cmd = attrs.get("Config", {}).get("Cmd") or []
-            token_val = ""
-            for i, arg in enumerate(cmd):
-                if arg == "--token" and i + 1 < len(cmd):
-                    token_val = cmd[i + 1]
-                    break
-            if not token_val:
-                for env in attrs.get("Config", {}).get("Env") or []:
-                    if env.startswith("TUNNEL_TOKEN="):
-                        token_val = env.split("=", 1)[1]
-                        break
-            if token_val:
-                try:
-                    decoded = base64.b64decode(token_val + "==")
-                    token_data = json_mod.loads(decoded)
-                    tunnel_uuid = token_data.get("t", "")
-                except Exception as exc:
-                    logger.debug("dashboard.sidecar_token_decode_failed", error=str(exc))
-        if tunnel_uuid:
-            # Use tunnel-manager labels for project if available, fall back to compose labels
-            tm_project = clabels.get(lbl.TARGET_PROJECT)
-            compose_project = get_compose_identity(attrs)[0]
-            local_sidecar_for_tunnel[tunnel_uuid] = {
-                "container_name": get_container_name(attrs),
-                "project": tm_project or compose_project,
-                "networks": get_networks(attrs),
-                "status": attrs["State"]["Status"],
-            }
+    local_sidecar_for_tunnel = discover_local_sidecars(all_containers)
 
     # Build tunnel info with connections + ingress
     # First pass: collect remote (R) synonyms inferred from tunnel names on dedicated remote IPs
@@ -155,17 +118,7 @@ async def get_dashboard() -> dict[str, Any]:
     for cached in cached_tunnels:
         t = cached.tunnel
         tid = t["id"]
-        raw_conns = cached.connections
-        conns = []
-        origin_ip = None
-        connector_arch = None
-        for connector in raw_conns:
-            if not connector_arch:
-                connector_arch = connector.get("arch")
-            if not origin_ip and connector.get("conns"):
-                origin_ip = connector["conns"][0].get("origin_ip")
-            for c in connector.get("conns", []):
-                conns.append(c)
+        conns, origin_ip, connector_arch = parse_connectors(cached.connections)
 
         ingress_rules = cached.config.get("config", {}).get("ingress", [])
 
@@ -227,14 +180,7 @@ async def get_dashboard() -> dict[str, Any]:
             "origin_ip": origin_ip,
             "arch": arch_short,
             "routes": routes,
-            "sidecar": {
-                "name": sidecar["container_name"],
-                "project": sidecar["project"],
-                "networks": sidecar["networks"],
-                "status": sidecar["status"],
-            }
-            if sidecar
-            else None,
+            "sidecar": sidecar,
         }
 
     # Build project-centric view from containers
