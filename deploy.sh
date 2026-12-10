@@ -53,7 +53,8 @@ Options:
 Only committed, pushed code from the selected origin branch is deployed.
 Your current branch and local edits are left untouched. Existing remote .env is preserved.
 The local .env is used only on a new server. Each target must use an IPv4 address.
-A persistent dockflare-FIRST-xxxx-LAST.abbrv8.com URL is provisioned automatically.
+The target must be listed in server-inventory.json in both this checkout and the selected branch.
+Its DDDH/DDDR synonym determines the HTTPS URL. Commit inventory edits before deployment.
 If the selected branch lacks frontend/package-lock.json, npm is required locally
 and generates the lockfile from that branch's package.json in a temporary directory.
 EOF
@@ -174,6 +175,11 @@ ensure_rsync() {
 }
 
 # ---- Pre-flight ---------------------------------------------------------
+command -v python3 >/dev/null 2>&1 || err "Python 3 is required to validate server-inventory.json."
+SERVER_IP="${DEPLOY_HOST#*@}"
+DEPLOY_HOSTNAME="$(python3 "$SCRIPT_DIR/backend/app/server_inventory.py" "$SERVER_IP" "$SCRIPT_DIR/server-inventory.json")" \
+  || err "Server inventory validation failed."
+
 if [ "$MODE" = "setup" ]; then
   log "Checking remote host $DEPLOY_HOST..."
   ssh "$DEPLOY_HOST" "command -v docker && docker compose version" >/dev/null 2>&1 \
@@ -205,6 +211,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 git archive "$DEPLOY_COMMIT" | tar -x -C "$SOURCE_DIR"
 [ -f "$SOURCE_DIR/docker/compose.yml" ] || err "Selected branch has no docker/compose.yml."
+SNAPSHOT_HOSTNAME="$(python3 "$SCRIPT_DIR/backend/app/server_inventory.py" "$SERVER_IP" "$SOURCE_DIR/server-inventory.json")" \
+  || err "Selected branch has no valid inventory entry. Commit and push server-inventory.json first."
+[ "$SNAPSHOT_HOSTNAME" = "$DEPLOY_HOSTNAME" ] || err "Local and selected-branch synonyms disagree. Commit and push the intended inventory first."
 
 if [ ! -f "$SOURCE_DIR/frontend/package-lock.json" ]; then
   command -v npm >/dev/null 2>&1 || err "npm is required: the selected branch has no frontend/package-lock.json."
@@ -224,6 +233,7 @@ echo "  Deploying Dockflare"
 echo "  Branch: origin/$DEPLOY_BRANCH"
 echo "  Commit: $DEPLOY_COMMIT"
 echo "  Host: $DEPLOY_HOST:$DEPLOY_APP_DIR"
+echo "  URL: https://$DEPLOY_HOSTNAME"
 [ -n "$COMPONENT" ] && echo "  Component: $COMPONENT (rebuild only this service)"
 echo ""
 REPLY=""
@@ -267,6 +277,7 @@ rsync -avz --delete \
   --include='frontend/src/***' \
   --include='frontend/public/***' \
   --include='docker/***' \
+  --include='server-inventory.json' \
   --include='pyproject.toml' \
   --include='README.md' \
   --exclude='*' \
