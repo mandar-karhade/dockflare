@@ -71,3 +71,15 @@ def get_cf_tunnel_cache() -> CloudflareTunnelCache:
     if _cf_tunnel_cache is None:
         _cf_tunnel_cache = CloudflareTunnelCache()
     return _cf_tunnel_cache
+
+
+async def close_clients() -> None:
+    """Close and reset shared HTTP and Docker clients during shutdown."""
+    global _cf_client, _docker_client
+    cf_client, _cf_client = _cf_client, None
+    docker_client, _docker_client = _docker_client, None
+
+    if cf_client is not None:
+        await cf_client.close()
+    if docker_client is not None:
+        await docker_client.close()

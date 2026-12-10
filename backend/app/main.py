@@ -9,6 +9,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.deps import close_clients
 from app.api.middleware import BasicAuthMiddleware, RequestIDMiddleware
 from app.api.static import router as static_router
 from app.api.v1.router import api_router
@@ -26,8 +27,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         raise RuntimeError("Set DOCKFLARE_BASIC_AUTH_USER and DOCKFLARE_BASIC_AUTH_PASSWORD")
     setup_logging(settings.log_level)
     logger.info("dockflare.starting", host=settings.host, port=settings.port)
-    yield
-    logger.info("dockflare.shutting_down")
+    try:
+        yield
+    finally:
+        await close_clients()
+        logger.info("dockflare.shutting_down")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

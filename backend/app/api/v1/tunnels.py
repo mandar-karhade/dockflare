@@ -6,14 +6,12 @@ import asyncio
 import base64
 import json
 import os
-import platform
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx as _httpx
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, field_validator
@@ -21,6 +19,7 @@ from pydantic import BaseModel, field_validator
 from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_settings
 from app.clients.cloudflare.models import owns_tunnel_cname
 from app.core import labels as lbl
+from app.services.host_info import get_local_arch, get_local_public_ip
 from app.utils.strings import is_valid_hostname
 
 logger = structlog.get_logger()
@@ -59,27 +58,12 @@ async def _default_account_id(client: Any) -> str | None:
 async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str, Any]:
     """List all tunnels from Cloudflare with their ingress config."""
     client = get_cf_client()
+    cache = get_cf_tunnel_cache()
 
     if not account_id:
-        accounts = await client.list_accounts()
-        if not accounts:
+        account_id = await cache.get_default_account_id(client)
+        if not account_id:
             return {"error": "No accounts found", "tunnels": []}
-        account_id = accounts[0]["id"]
-
-    raw_tunnels = await client.list_tunnels(account_id)
-
-    # Detect this server's public IP and architecture
-    local_public_ip: str | None = None
-    try:
-        async with _httpx.AsyncClient(timeout=5) as http:
-            resp = await http.get("https://api.ipify.org")
-            local_public_ip = resp.text.strip()
-    except Exception as exc:
-        logger.debug("tunnels.public_ip_lookup_failed", error=str(exc))
-
-    # Map host arch to cloudflared's arch naming
-    machine = platform.machine()  # x86_64, aarch64, arm64, etc.
-    local_arch = "linux_amd64" if machine in ("x86_64", "AMD64") else f"linux_{machine}"
 
     # Build container lookup: service_url -> container info
     from app.api.deps import get_docker_client
@@ -87,7 +71,12 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
 
     docker = get_docker_client()
 
-    all_containers = await docker.list_containers()
+    local_public_ip, cached_tunnels, all_containers = await asyncio.gather(
+        get_local_public_ip(),
+        cache.get_all(client, account_id),
+        docker.list_containers(),
+    )
+    local_arch = get_local_arch()
 
     # Map tunnel_id -> sidecar info (project, network, container name)
     local_sidecar_info: dict[str, dict[str, Any]] = {}
@@ -137,9 +126,10 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
 
     tunnels: list[dict[str, Any]] = []
 
-    for t in raw_tunnels:
+    for cached in cached_tunnels:
+        t = cached.tunnel
         tunnel_id = t["id"]
-        raw_conns = await client.get_tunnel_connections(account_id, tunnel_id)
+        raw_conns = cached.connections
 
         # The connections endpoint returns a list of connector objects,
         # each with a "conns" array of individual connections
@@ -158,12 +148,7 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
             for c in connector.get("conns", []):
                 conns.append(c)
 
-        ingress_rules: list[dict[str, Any]] = []
-        try:
-            config = await client.get_tunnel_config(account_id, tunnel_id)
-            ingress_rules = config.get("config", {}).get("ingress", [])
-        except Exception as exc:
-            logger.debug("tunnels.get_config_failed", tunnel_id=tunnel_id, error=str(exc))
+        ingress_rules: list[dict[str, Any]] = cached.config.get("config", {}).get("ingress", [])
 
         sidecar = local_sidecar_info.get(tunnel_id)
 
