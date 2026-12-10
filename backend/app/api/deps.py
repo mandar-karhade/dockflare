@@ -5,10 +5,8 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
 
 from app.clients.cloudflare.client import CloudflareClient
-from app.clients.cloudflare.fake import FakeCloudflareClient
 from app.clients.docker.client import DockerClient
 from app.config import PROJECT_ENV, Settings
 from app.core.vault import VaultService

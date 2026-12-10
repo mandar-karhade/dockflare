@@ -191,7 +191,7 @@ const ColumnVisibilityMenu = ({
     <div className="relative">
       <button
         type="button"
-        onClick={() => setOpen(!open)}
+        onClick={() => { setOpen(!open); }}
         className="inline-flex h-7 items-center gap-1.5 rounded border bg-background px-2.5 text-xs font-medium transition-colors hover:bg-muted"
       >
         <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -209,7 +209,7 @@ const ColumnVisibilityMenu = ({
                   type="checkbox"
                   checked={columns[column.id]}
                   disabled={!column.canHide}
-                  onChange={() => onToggle(column.id)}
+                  onChange={() => { onToggle(column.id); }}
                 />
                 <span>{column.label}</span>
               </label>
@@ -346,7 +346,7 @@ const ServicePicker = ({ value, onChange, label }: { value: string; onChange: (v
   for (const o of options) (grouped[o.project] ??= []).push(o);
   return (
     <div className="relative">
-      <input aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} onFocus={() => setOpen(true)} placeholder="http://service:port" className="w-full rounded border bg-background px-2 py-1 font-mono text-xs" />
+      <input aria-label={label} value={value} onChange={(e) => { onChange(e.target.value); }} onFocus={() => { setOpen(true); }} placeholder="http://service:port" className="w-full rounded border bg-background px-2 py-1 font-mono text-xs" />
       {open && options.length > 0 && (
         <div className="absolute left-0 top-full z-10 mt-1 max-h-48 w-72 overflow-y-auto rounded border bg-background shadow-lg">
           {Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b)).map(([proj, os]) => (
@@ -360,7 +360,7 @@ const ServicePicker = ({ value, onChange, label }: { value: string; onChange: (v
               ))}
             </div>
           ))}
-          <button onClick={() => setOpen(false)} className="w-full border-t px-2 py-1 text-[10px] text-muted-foreground">Close</button>
+          <button onClick={() => { setOpen(false); }} className="w-full border-t px-2 py-1 text-[10px] text-muted-foreground">Close</button>
         </div>
       )}
     </div>
@@ -419,8 +419,8 @@ const DeleteTunnelModal = ({ tunnelId, tunnelName, onClose, onConfirm, isPending
     <Modal open={true} onClose={onClose} title="Delete Tunnel">
       <p className="mb-2 text-sm text-muted-foreground">This will permanently delete the tunnel, DNS records, and sidecar.</p>
       <p className="mb-3 text-sm">Type <span className="rounded bg-muted px-1.5 py-0.5 font-mono font-semibold">{tunnelName}</span> to confirm.</p>
-      <input value={text} onChange={(e) => setText(e.target.value)} placeholder={tunnelName} className="mb-4 w-full rounded border bg-background px-3 py-2 font-mono text-sm" autoFocus />
-      <div className="flex justify-end gap-2"><Btn onClick={onClose}>Cancel</Btn><Btn onClick={() => onConfirm(tunnelId)} disabled={text !== tunnelName || isPending} variant="primary">{isPending ? "Deleting..." : "Delete"}</Btn></div>
+      <input value={text} onChange={(e) => { setText(e.target.value); }} placeholder={tunnelName} className="mb-4 w-full rounded border bg-background px-3 py-2 font-mono text-sm" autoFocus />
+      <div className="flex justify-end gap-2"><Btn onClick={onClose}>Cancel</Btn><Btn onClick={() => { onConfirm(tunnelId); }} disabled={text !== tunnelName || isPending} variant="primary">{isPending ? "Deleting..." : "Delete"}</Btn></div>
     </Modal>
   );
 };
@@ -433,13 +433,13 @@ const ImportTunnelModal = ({ open, onClose }: { open: boolean; onClose: () => vo
   const [service, setService] = useState("");
   const [err, setErr] = useState("");
   const mut = useMutation({ mutationFn: (body: unknown) => apiFetch("/tunnels/import", { method: "POST", body: JSON.stringify(body) }), onSuccess: () => { void qc.invalidateQueries({ queryKey: ["dashboard"] }); setJson(""); onClose(); } });
-  const go = () => { try { const p = JSON.parse(json) as ExportedConfig; if (!p.tunnel_name || !p.ingress) { setErr("Missing tunnel_name or ingress"); return; } setErr(""); mut.mutate({ tunnel_name: p.tunnel_name, ingress: p.ingress, spawn_sidecar: sidecar, ...(project ? { target_compose_project: project } : {}), ...(service ? { target_compose_service: service } : {}) }); } catch { setErr("Invalid JSON"); } };
+  const go = () => { try { const p = JSON.parse(json) as Partial<ExportedConfig>; if (!p.tunnel_name || !p.ingress) { setErr("Missing tunnel_name or ingress"); return; } setErr(""); mut.mutate({ tunnel_name: p.tunnel_name, ingress: p.ingress, spawn_sidecar: sidecar, ...(project ? { target_compose_project: project } : {}), ...(service ? { target_compose_service: service } : {}) }); } catch { setErr("Invalid JSON"); } };
   return (
     <Modal open={open} onClose={onClose} title="Import Tunnel Config">
       <p className="mb-2 text-sm text-muted-foreground">Paste exported config to create a new tunnel with the same routes and a fresh token.</p>
-      <textarea value={json} onChange={(e) => setJson(e.target.value)} rows={6} placeholder="Paste JSON..." className="mb-3 w-full rounded border bg-background px-3 py-2 font-mono text-xs" />
-      <div className="mb-3 flex items-center gap-2"><input type="checkbox" id="imp-sc" checked={sidecar} onChange={(e) => setSidecar(e.target.checked)} /><label htmlFor="imp-sc" className="text-sm">Spawn sidecar</label></div>
-      {sidecar && <div className="mb-3 grid grid-cols-2 gap-2"><div><label className="text-xs">Project</label><input value={project} onChange={(e) => setProject(e.target.value)} className="w-full rounded border bg-background px-2 py-1 text-sm" /></div><div><label className="text-xs">Service</label><input value={service} onChange={(e) => setService(e.target.value)} className="w-full rounded border bg-background px-2 py-1 text-sm" /></div></div>}
+      <textarea value={json} onChange={(e) => { setJson(e.target.value); }} rows={6} placeholder="Paste JSON..." className="mb-3 w-full rounded border bg-background px-3 py-2 font-mono text-xs" />
+      <div className="mb-3 flex items-center gap-2"><input type="checkbox" id="imp-sc" checked={sidecar} onChange={(e) => { setSidecar(e.target.checked); }} /><label htmlFor="imp-sc" className="text-sm">Spawn sidecar</label></div>
+      {sidecar && <div className="mb-3 grid grid-cols-2 gap-2"><div><label className="text-xs">Project</label><input value={project} onChange={(e) => { setProject(e.target.value); }} className="w-full rounded border bg-background px-2 py-1 text-sm" /></div><div><label className="text-xs">Service</label><input value={service} onChange={(e) => { setService(e.target.value); }} className="w-full rounded border bg-background px-2 py-1 text-sm" /></div></div>}
       {err && <p className="mb-2 text-xs text-destructive">{err}</p>}
       <div className="flex justify-end gap-2"><Btn onClick={onClose}>Cancel</Btn><Btn onClick={go} disabled={!json || mut.isPending} variant="primary">{mut.isPending ? "Importing..." : "Import & Create"}</Btn></div>
     </Modal>
@@ -483,11 +483,11 @@ const CreateTunnelModal = ({
   return (
     <Modal open={open} onClose={onClose} title="Create New Tunnel">
       <div className="space-y-3">
-        <div><label htmlFor="tunnel-name" className="mb-1 block text-sm font-medium">Name</label><input id="tunnel-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. my-project" className="w-full rounded border bg-background px-3 py-2 text-sm" /></div>
+        <div><label htmlFor="tunnel-name" className="mb-1 block text-sm font-medium">Name</label><input id="tunnel-name" value={name} onChange={(e) => { setName(e.target.value); }} placeholder="e.g. my-project" className="w-full rounded border bg-background px-3 py-2 text-sm" /></div>
         {!isProjectScoped && (
           <>
-            <div><label htmlFor="tunnel-project" className="mb-1 block text-sm font-medium">Compose Project</label><input id="tunnel-project" value={manualProject} onChange={(e) => setManualProject(e.target.value)} className="w-full rounded border bg-background px-3 py-2 text-sm" /></div>
-            <div><label htmlFor="tunnel-service" className="mb-1 block text-sm font-medium">Service</label><input id="tunnel-service" value={manualService} onChange={(e) => setManualService(e.target.value)} className="w-full rounded border bg-background px-3 py-2 text-sm" /></div>
+            <div><label htmlFor="tunnel-project" className="mb-1 block text-sm font-medium">Compose Project</label><input id="tunnel-project" value={manualProject} onChange={(e) => { setManualProject(e.target.value); }} className="w-full rounded border bg-background px-3 py-2 text-sm" /></div>
+            <div><label htmlFor="tunnel-service" className="mb-1 block text-sm font-medium">Service</label><input id="tunnel-service" value={manualService} onChange={(e) => { setManualService(e.target.value); }} className="w-full rounded border bg-background px-3 py-2 text-sm" /></div>
           </>
         )}
         <div className="flex justify-end gap-2"><Btn onClick={onClose}>Cancel</Btn><Btn onClick={create} disabled={!name || mut.isPending} variant="primary">{mut.isPending ? "Creating..." : "Create"}</Btn></div>
@@ -585,8 +585,8 @@ const DashboardView = () => {
     saveIngressMut.mutate(
       { tunnelId, original, replacement },
       {
-        onSuccess: () => setEditingRouteKey((current) => (current === routeKey ? null : current)),
-        onSettled: () => setSavingRouteKey((current) => (current === routeKey ? null : current)),
+        onSuccess: () => { setEditingRouteKey((current) => (current === routeKey ? null : current)); },
+        onSettled: () => { setSavingRouteKey((current) => (current === routeKey ? null : current)); },
       },
     );
   };
@@ -612,14 +612,14 @@ const DashboardView = () => {
     <div>
       {/* Toolbar */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <Btn onClick={() => setShowCreate(true)} variant="primary">New Tunnel</Btn>
-        <Btn onClick={() => setShowImport(true)}>Import</Btn>
-        <Btn onClick={() => refreshAllMut.mutate()} disabled={refreshAllMut.isPending}>{refreshAllMut.isPending ? "Refreshing..." : "Refresh"}</Btn>
-        <ColumnVisibilityMenu columns={visibleColumns} onToggle={toggleColumn} onReset={() => setVisibleColumns(defaultDashboardColumns())} />
+        <Btn onClick={() => { setShowCreate(true); }} variant="primary">New Tunnel</Btn>
+        <Btn onClick={() => { setShowImport(true); }}>Import</Btn>
+        <Btn onClick={() => { refreshAllMut.mutate(); }} disabled={refreshAllMut.isPending}>{refreshAllMut.isPending ? "Refreshing..." : "Refresh"}</Btn>
+        <ColumnVisibilityMenu columns={visibleColumns} onToggle={toggleColumn} onReset={() => { setVisibleColumns(defaultDashboardColumns()); }} />
         <div className="ml-auto flex gap-0.5 rounded-lg bg-muted p-0.5">
-          <button onClick={() => setFilterMachine("all")} className={`rounded px-2 py-1 text-xs font-medium ${filterMachine === "all" ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>All ({data.total_tunnels})</button>
+          <button onClick={() => { setFilterMachine("all"); }} className={`rounded px-2 py-1 text-xs font-medium ${filterMachine === "all" ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>All ({data.total_tunnels})</button>
           {Object.entries(data.machines).sort(([, a], [, b]) => b - a).map(([m, c]) => (
-            <button key={m} onClick={() => setFilterMachine(m)} className={`rounded px-2 py-1 text-xs font-medium ${filterMachine === m ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{m === "unknown" ? "offline" : m} ({c})</button>
+            <button key={m} onClick={() => { setFilterMachine(m); }} className={`rounded px-2 py-1 text-xs font-medium ${filterMachine === m ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{m === "unknown" ? "offline" : m} ({c})</button>
           ))}
         </div>
       </div>
@@ -664,10 +664,10 @@ const DashboardView = () => {
                           <div>
                             <TunnelSummary tunnel={tunnel} />
                             <div className="mt-1">
-                              <Btn onClick={() => setConfirmDelete(tunnel.tunnel_id)} variant="danger">Delete Tunnel</Btn>
+                              <Btn onClick={() => { setConfirmDelete(tunnel.tunnel_id); }} variant="danger">Delete Tunnel</Btn>
                             </div>
                           </div>
-                        ) : <Btn onClick={() => openProjectCreate(p)} variant="ghost">Create New</Btn>}
+                        ) : <Btn onClick={() => { openProjectCreate(p); }} variant="ghost">Create New</Btn>}
                       </td>}
                       {/* Network */}
                       {isColumnVisible("network") && <td className="w-40 max-w-40 px-3 py-1.5 align-top font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" rowSpan={rowCount}>
@@ -766,29 +766,29 @@ const DashboardView = () => {
         </table>
       </div>
 
-      <CreateTunnelModal open={showCreate} onClose={() => setShowCreate(false)} />
+      <CreateTunnelModal open={showCreate} onClose={() => { setShowCreate(false); }} />
       <CreateTunnelModal
         open={projectCreate !== null}
-        onClose={() => setProjectCreate(null)}
+        onClose={() => { setProjectCreate(null); }}
         project={projectCreate?.project.project}
         onCreated={(created) => {
           const routes = projectCreate?.routes ?? [];
           setDraftTunnel({ tunnel_id: created.tunnel_id, name: created.name, project: projectCreate?.project.project ?? "", status: "connected", connections: 0, machine: "local", routes });
         }}
       />
-      <ImportTunnelModal open={showImport} onClose={() => setShowImport(false)} />
+      <ImportTunnelModal open={showImport} onClose={() => { setShowImport(false); }} />
       {confirmDelete !== null && (
-        <DeleteTunnelModal tunnelId={confirmDelete} tunnelName={data.tunnels.find((t) => t.tunnel_id === confirmDelete)?.name ?? ""} onClose={() => setConfirmDelete(null)} onConfirm={(id) => deleteMut.mutate(id)} isPending={deleteMut.isPending} />
+        <DeleteTunnelModal tunnelId={confirmDelete} tunnelName={data.tunnels.find((t) => t.tunnel_id === confirmDelete)?.name ?? ""} onClose={() => { setConfirmDelete(null); }} onConfirm={(id) => { deleteMut.mutate(id); }} isPending={deleteMut.isPending} />
       )}
       {confirmRecreate !== null && (
-        <Modal open={true} onClose={() => setConfirmRecreate(null)} title="Recreate Tunnel">
+        <Modal open={true} onClose={() => { setConfirmRecreate(null); }} title="Recreate Tunnel">
           <p className="mb-2 text-sm text-muted-foreground">
             This will delete <span className="font-semibold text-foreground">{data.tunnels.find((t) => t.tunnel_id === confirmRecreate)?.name}</span> and create a fresh tunnel with the same name, routes, and DNS records.
           </p>
           <p className="mb-4 text-sm text-muted-foreground">The sidecar will be respawned on the same network. This is effectively a token rotation — there will be a brief downtime during the switch.</p>
           <div className="flex justify-end gap-2">
-            <Btn onClick={() => setConfirmRecreate(null)}>Cancel</Btn>
-            <Btn onClick={() => recreateMut.mutate(confirmRecreate)} disabled={recreateMut.isPending} variant="primary">{recreateMut.isPending ? "Recreating..." : "Recreate Tunnel"}</Btn>
+            <Btn onClick={() => { setConfirmRecreate(null); }}>Cancel</Btn>
+            <Btn onClick={() => { recreateMut.mutate(confirmRecreate); }} disabled={recreateMut.isPending} variant="primary">{recreateMut.isPending ? "Recreating..." : "Recreate Tunnel"}</Btn>
           </div>
           {recreateMut.isError && <p className="mt-2 text-xs text-destructive">Recreate failed — check backend logs</p>}
         </Modal>
@@ -837,10 +837,10 @@ export const App = () => {
           {health && <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><StatusDot status="running" />connected</span>}
           <nav className="ml-6 flex gap-0.5 rounded-lg bg-muted p-0.5">
             {([["dashboard", "Dashboard"], ["zones", "Zones"]] as const).map(([k, l]) => (
-              <button key={k} onClick={() => setTab(k)} className={`rounded px-3 py-1 text-sm font-medium ${tab === k ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{l}</button>
+              <button key={k} onClick={() => { setTab(k); }} className={`rounded px-3 py-1 text-sm font-medium ${tab === k ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{l}</button>
             ))}
           </nav>
-          <ThemeToggle theme={theme} onToggle={() => setTheme(theme === "dark" ? "light" : "dark")} />
+          <ThemeToggle theme={theme} onToggle={() => { setTheme(theme === "dark" ? "light" : "dark"); }} />
         </div>
       </header>
       <div className="px-6 py-3">

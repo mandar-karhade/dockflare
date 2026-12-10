@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -20,7 +19,7 @@ const installLocalStorage = () => {
       getItem: vi.fn((key: string) => values.get(key) ?? null),
       setItem: vi.fn((key: string, value: string) => values.set(key, value)),
       removeItem: vi.fn((key: string) => values.delete(key)),
-      clear: vi.fn(() => values.clear()),
+      clear: vi.fn(() => { values.clear(); }),
     },
   });
 };
@@ -33,7 +32,7 @@ const installSessionStorage = () => {
       getItem: vi.fn((key: string) => values.get(key) ?? null),
       setItem: vi.fn((key: string, value: string) => values.set(key, value)),
       removeItem: vi.fn((key: string) => values.delete(key)),
-      clear: vi.fn(() => values.clear()),
+      clear: vi.fn(() => { values.clear(); }),
     },
   });
 };
@@ -149,11 +148,11 @@ describe("dashboard actions", () => {
     installSessionStorage();
     document.documentElement.classList.remove("dark");
     document.documentElement.style.colorScheme = "";
-    mockApiFetch.mockImplementation(async (path: string) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/containers") {
-        return {
+        return Promise.resolve({
           projects: {
             beta: [
               {
@@ -165,9 +164,9 @@ describe("dashboard actions", () => {
               },
             ],
           },
-        };
+        });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
   });
 
@@ -209,12 +208,13 @@ describe("dashboard actions", () => {
   });
 
   test("shows project create once in the tunnel column for multiple services", async () => {
-    const betaProject = dashboard.projects[1]!;
-    const betaContainer = betaProject.containers[0]!;
-    mockApiFetch.mockImplementation(async (path: string) => {
-      if (path === "/health") return { status: "ok" };
+    const betaProject = dashboard.projects[1];
+    const betaContainer = betaProject?.containers[0];
+    if (!betaProject || !betaContainer) throw new Error("Missing beta test fixture");
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") {
-        return {
+        return Promise.resolve({
           ...dashboard,
           projects: [
             {
@@ -226,9 +226,9 @@ describe("dashboard actions", () => {
             },
           ],
           tunnels: [],
-        };
+        });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
     renderApp();
 
@@ -252,11 +252,11 @@ describe("dashboard actions", () => {
   });
 
   test("project-scoped create asks only for a name and seeds route targets after creation", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/containers") {
-        return {
+        return Promise.resolve({
           projects: {
             beta: [
               {
@@ -268,12 +268,12 @@ describe("dashboard actions", () => {
               },
             ],
           },
-        };
+        });
       }
       if (path === "/tunnels" && options?.method === "POST") {
-        return { tunnel_id: "tun-beta", name: "beta-tunnel", status: "created" };
+        return Promise.resolve({ tunnel_id: "tun-beta", name: "beta-tunnel", status: "created" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
     renderApp();
 
@@ -303,13 +303,13 @@ describe("dashboard actions", () => {
   });
 
   test("saves hostname edits inline with sanitized hostname and service URL target", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
-        return { status: "updated" };
+        return Promise.resolve({ status: "updated" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
     renderApp();
 
@@ -335,7 +335,8 @@ describe("dashboard actions", () => {
   });
 
   test("shows saving state only on the row being saved", async () => {
-    const alphaProject = dashboard.projects[0]!;
+    const alphaProject = dashboard.projects[0];
+    if (!alphaProject) throw new Error("Missing alpha test fixture");
     const alphaContainer = alphaProject.containers[0];
     const twoRouteDashboard = {
       ...dashboard,
@@ -390,13 +391,13 @@ describe("dashboard actions", () => {
   });
 
   test("deletes a route inline by saving the tunnel ingress without that target", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
-        return { status: "updated" };
+        return Promise.resolve({ status: "updated" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
     renderApp();
 
@@ -415,11 +416,11 @@ describe("dashboard actions", () => {
   });
 
   test("saves the service URL when picking a target from the dropdown", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/containers") {
-        return {
+        return Promise.resolve({
           projects: {
             beta: [
               {
@@ -431,12 +432,12 @@ describe("dashboard actions", () => {
               },
             ],
           },
-        };
+        });
       }
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
-        return { status: "updated" };
+        return Promise.resolve({ status: "updated" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
     renderApp();
 
@@ -480,13 +481,13 @@ describe("dashboard actions", () => {
   });
 
   test("refresh action refreshes only the selected tunnel", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-alpha/refresh" && options?.method === "POST") {
-        return { tunnel_id: "tun-alpha", status: "connected", connections: 1 };
+        return Promise.resolve({ tunnel_id: "tun-alpha", status: "connected", connections: 1 });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
     renderApp();
 
