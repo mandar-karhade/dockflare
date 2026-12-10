@@ -186,3 +186,39 @@ async def test_bulk_delete_keeps_path_only_rule_position_and_rejects_lossy_renam
     response = await client.put(BASE + "/ingress", json=[config["ingress"][2]])
     assert response.status_code == 200
     assert cf.update_tunnel_config.await_args.args[2]["ingress"] == config["ingress"][1:]
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_conflicting_dns_before_creating_tunnel(api):
+    client, cf, _ = api
+    cf.list_dns_records.return_value = [{"id": "ext", "type": "A", "content": "192.0.2.1"}]
+
+    response = await client.post(
+        "/api/v1/tunnels/import",
+        json={
+            "tunnel_name": "imported-app",
+            "ingress": [{"hostname": "taken.example.com", "service": "http://web:8080"}],
+        },
+    )
+
+    assert response.status_code == 409
+    cf.create_tunnel.assert_not_awaited()
+    cf.update_dns_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_import_creates_tunnel_and_dns_when_hostnames_are_clear(api):
+    client, cf, _ = api
+    cf.list_dns_records.return_value = []
+
+    response = await client.post(
+        "/api/v1/tunnels/import",
+        json={
+            "tunnel_name": "imported-app",
+            "ingress": [{"hostname": "fresh.example.com", "service": "http://web:8080"}],
+        },
+    )
+
+    assert response.status_code == 200
+    cf.create_tunnel.assert_awaited_once_with("account", "imported-app")
+    cf.create_dns_record.assert_awaited_once()

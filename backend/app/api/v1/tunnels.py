@@ -487,59 +487,60 @@ class ImportTunnelRequest(BaseModel):
 @router.post("/import")
 async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
     """Create a new tunnel from an exported config. Effectively rotates the token."""
+    async with _tunnel_write_lock:
+        return await _import_tunnel_config(body)
+
+
+async def _import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
     client = get_cf_client()
     account_id = await _require_account_id(client)
 
-    # 1. Create new tunnel
-    cf_tunnel = await client.create_tunnel(account_id, body.tunnel_name)
-    tunnel_id = cf_tunnel["id"]
-
-    # 2. Apply ingress config
-    ingress = list(body.ingress)
-    ingress.append({"service": "http_status:404"})
-    config = {"ingress": ingress, "warp-routing": {"enabled": False}}
-    await client.update_tunnel_config(account_id, tunnel_id, config)
-
-    # 3. Create DNS records for each hostname
+    # 1. Pre-flight DNS conflict check before creating any Cloudflare resources
     zones = await client.list_zones(account_id)
     zone_map = build_zone_map(zones)
-    cname_target = f"{tunnel_id}.cfargotunnel.com"
     dns_results: list[dict[str, str]] = []
+    dns_to_create: list[tuple[str, str]] = []
+    seen_hostnames: set[str] = set()
 
     for rule in body.ingress:
         hostname = rule.get("hostname")
-        if not hostname:
+        if not hostname or hostname in seen_hostnames:
             continue
+        seen_hostnames.add(hostname)
         zone_id = resolve_zone_id(hostname, zone_map)
         if not zone_id:
             dns_results.append({"hostname": hostname, "status": "no_zone_found"})
             continue
 
-        # Check if DNS record already exists
         existing = await client.list_dns_records(zone_id, name=hostname)
         if existing:
-            # Update existing record to point to new tunnel
-            for rec in existing:
-                if rec.get("type") in ("CNAME", "A", "AAAA"):
-                    await client.update_dns_record(
-                        zone_id,
-                        rec["id"],
-                        record_type="CNAME",
-                        content=cname_target,
-                        proxied=True,
-                    )
-                    dns_results.append({"hostname": hostname, "status": "updated"})
-                    break
-        else:
-            await client.create_dns_record(
-                zone_id,
-                record_type="CNAME",
-                name=hostname,
-                content=cname_target,
-                proxied=True,
-                comment=f"tunnel-manager:{tunnel_id}",
+            raise HTTPException(
+                409, f"DNS already exists for {hostname} and belongs to another target."
             )
-            dns_results.append({"hostname": hostname, "status": "created"})
+        dns_to_create.append((zone_id, hostname))
+
+    # 2. Create new tunnel
+    cf_tunnel = await client.create_tunnel(account_id, body.tunnel_name)
+    tunnel_id = cf_tunnel["id"]
+
+    # 3. Apply ingress config
+    ingress = list(body.ingress)
+    ingress.append({"service": "http_status:404"})
+    config = {"ingress": ingress, "warp-routing": {"enabled": False}}
+    await client.update_tunnel_config(account_id, tunnel_id, config)
+
+    # 4. Create DNS records for each validated hostname
+    cname_target = f"{tunnel_id}.cfargotunnel.com"
+    for zone_id, hostname in dns_to_create:
+        await client.create_dns_record(
+            zone_id,
+            record_type="CNAME",
+            name=hostname,
+            content=cname_target,
+            proxied=True,
+            comment=f"tunnel-manager:{tunnel_id}",
+        )
+        dns_results.append({"hostname": hostname, "status": "created"})
 
     result: dict[str, Any] = {
         "tunnel_id": tunnel_id,
