@@ -14,6 +14,9 @@ if not INVENTORY_PATH.exists():
     INVENTORY_PATH = INVENTORY_PATH.parent.parent / "server-inventory.json"
 
 
+_SYNONYM_PREFIX_RE = re.compile(r"^([0-9]{3}[hrHR])(?:[-_]|$)")
+
+
 def _unique_entries(pairs: list[tuple[str, str]]) -> dict[str, str]:
     entries = {}
     for ip, synonym in pairs:
@@ -21,6 +24,27 @@ def _unique_entries(pairs: list[tuple[str, str]]) -> dict[str, str]:
             raise ValueError(f"Duplicate IP in inventory: {ip}")
         entries[ip] = synonym
     return entries
+
+
+def load_inventory_map(inventory_path: Path = INVENTORY_PATH) -> dict[str, str]:
+    """Best-effort load of IP -> synonym mappings for UI host labeling."""
+    try:
+        raw = json.loads(inventory_path.read_text(), object_pairs_hook=_unique_entries)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, str] = {}
+    for address, synonym in raw.items():
+        if isinstance(address, str) and isinstance(synonym, str):
+            result[address] = synonym
+    return result
+
+
+def infer_synonym_from_name(name: str) -> str | None:
+    """Infer a server synonym (e.g. '171H') from a tunnel name prefix like '171h-dockflare'."""
+    match = _SYNONYM_PREFIX_RE.match(name.strip())
+    return match.group(1).upper() if match else None
 
 
 def hostname_for_ip(ip: str, inventory_path: Path = INVENTORY_PATH) -> str:

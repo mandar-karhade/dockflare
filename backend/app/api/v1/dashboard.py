@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json as json_mod
+import socket
+from pathlib import Path
 from typing import Any
 
 import structlog
 from fastapi import APIRouter
 
-from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_docker_client
+from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_docker_client, get_settings
 from app.clients.docker.helpers import (
     get_compose_identity,
     get_container_name,
@@ -18,11 +20,31 @@ from app.clients.docker.helpers import (
     get_networks,
 )
 from app.core import labels as lbl
+from app.server_inventory import infer_synonym_from_name, load_inventory_map
 from app.services.host_info import get_local_arch, get_local_public_ip
 
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+
+
+def _resolve_local_host_id(inventory: dict[str, str], local_public_ip: str | None) -> str:
+    """Resolve a stable identifier for this host (inventory synonym or local hostname)."""
+    state_path = Path(get_settings().db_path).parent / "deployment-https.json"
+    if state_path.exists():
+        try:
+            state = json_mod.loads(state_path.read_text())
+            deploy_ip = state.get("ip") if isinstance(state, dict) else None
+            if isinstance(deploy_ip, str) and deploy_ip in inventory:
+                return inventory[deploy_ip]
+        except (OSError, ValueError) as exc:
+            logger.debug("dashboard.deploy_state_read_failed", error=str(exc))
+
+    if local_public_ip and local_public_ip in inventory:
+        return inventory[local_public_ip]
+
+    hostname = socket.gethostname().split(".")[0].strip()
+    return hostname or "local"
 
 
 async def _get_account_id() -> str:
@@ -62,6 +84,10 @@ async def get_dashboard() -> dict[str, Any]:
         docker.list_containers(),
     )
     local_arch = get_local_arch()
+    local_arch_short = local_arch.replace("linux_", "")
+    inventory = load_inventory_map()
+    local_host_id = _resolve_local_host_id(inventory, local_public_ip)
+    local_machine_key = f"{local_public_ip or 'local'}::{local_host_id}"
 
     # Map tunnel_id -> sidecar container info (from local cloudflared containers)
     local_sidecar_for_tunnel: dict[str, dict[str, Any]] = {}
@@ -102,6 +128,27 @@ async def get_dashboard() -> dict[str, Any]:
             }
 
     # Build tunnel info with connections + ingress
+    # First pass: collect remote (R) synonyms inferred from tunnel names on dedicated remote IPs
+    # so sibling tunnels on the same remote VPS stay grouped under one host label.
+    remote_ip_labels: dict[str, str] = dict(inventory)
+    for cached in cached_tunnels:
+        synonym = infer_synonym_from_name(cached.tunnel["name"])
+        if not synonym or not synonym.endswith("R"):
+            continue
+        for connector in cached.connections:
+            conns_list = connector.get("conns") or []
+            if not conns_list:
+                continue
+            origin_ip = conns_list[0].get("origin_ip")
+            if (
+                origin_ip
+                and origin_ip != local_public_ip
+                and origin_ip not in remote_ip_labels
+                and origin_ip.split(".")[-1].zfill(3) == synonym[:3]
+            ):
+                remote_ip_labels[origin_ip] = synonym
+                break
+
     tunnel_map: dict[str, dict[str, Any]] = {}  # tunnel_id -> full info
     machines: dict[str, int] = {}
 
@@ -126,14 +173,32 @@ async def get_dashboard() -> dict[str, Any]:
         ip_matches = origin_ip and local_public_ip and origin_ip == local_public_ip
         arch_matches = connector_arch and connector_arch == local_arch
         is_local = sidecar is not None or (bool(ip_matches) and bool(arch_matches))
+        arch_short = connector_arch.replace("linux_", "") if connector_arch else None
 
-        if origin_ip and connector_arch:
-            machine_id = f"{origin_ip} ({connector_arch.replace('linux_', '')})"
+        if origin_ip and arch_short:
+            machine_id = f"{origin_ip} ({arch_short})"
         elif origin_ip:
             machine_id = origin_ip
         else:
             machine_id = "unknown"
         machines[machine_id] = machines.get(machine_id, 0) + 1
+
+        if sidecar is not None:
+            host_label: str | None = local_host_id
+            machine_key = local_machine_key
+        elif origin_ip and origin_ip in remote_ip_labels:
+            host_label = remote_ip_labels[origin_ip]
+            machine_key = f"{origin_ip}::{host_label}"
+        else:
+            host_label = infer_synonym_from_name(t["name"])
+            if origin_ip and host_label:
+                machine_key = f"{origin_ip}::{host_label}"
+            elif origin_ip and arch_short:
+                machine_key = f"{origin_ip}::{arch_short}"
+            elif origin_ip:
+                machine_key = origin_ip
+            else:
+                machine_key = "offline"
 
         # Parse ingress to hostname->service mapping
         routes = []
@@ -155,8 +220,12 @@ async def get_dashboard() -> dict[str, Any]:
             "status": "connected" if conns else "disconnected",
             "connections": len(conns),
             "is_local": is_local,
+            "has_local_sidecar": sidecar is not None,
             "machine": machine_id,
+            "machine_key": machine_key,
+            "host_label": host_label,
             "origin_ip": origin_ip,
+            "arch": arch_short,
             "routes": routes,
             "sidecar": {
                 "name": sidecar["container_name"],
@@ -247,6 +316,10 @@ async def get_dashboard() -> dict[str, Any]:
                 "status": tinfo["status"],
                 "connections": tinfo["connections"],
                 "machine": tinfo["machine"],
+                "machine_key": tinfo["machine_key"],
+                "host_label": tinfo["host_label"],
+                "origin_ip": tinfo["origin_ip"],
+                "arch": tinfo["arch"],
                 "route_count": len(tinfo["routes"]),
             }
 
@@ -256,6 +329,9 @@ async def get_dashboard() -> dict[str, Any]:
         "tunnels": list(tunnel_map.values()),
         "machines": machines,
         "local_ip": local_public_ip,
+        "local_arch": local_arch_short,
+        "local_host_id": local_host_id,
+        "local_machine_key": local_machine_key,
         "total_tunnels": len(tunnel_map),
         "total_projects": len(projects),
     }
