@@ -3,11 +3,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { apiFetch } from "./api/client";
+import { ApiError, apiFetch } from "./api/client";
 
-vi.mock("./api/client", () => ({
-  apiFetch: vi.fn(),
-}));
+vi.mock("./api/client", async () => {
+  const actual = await vi.importActual<typeof import("./api/client")>("./api/client");
+  return {
+    ...actual,
+    apiFetch: vi.fn(),
+  };
+});
 
 const mockApiFetch = vi.mocked(apiFetch);
 
@@ -558,5 +562,53 @@ describe("dashboard actions", () => {
 
     expect(screen.getByRole("columnheader", { name: "Route" })).toBeInTheDocument();
     expect(window.sessionStorage.getItem("dockflare-dashboard-columns")).toContain('"route":true');
+  });
+
+  test("displays detailed API error message when dashboard fails to load", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") {
+        return Promise.reject(new ApiError(401, "Authentication required"));
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
+
+    renderApp();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Failed to load dashboard: Authentication required (HTTP 401)");
+  });
+
+  test("surfaces route save errors via alert and toast without mutating cached projects", async () => {
+    const frozenProjects = Object.freeze([dashboard.projects[1], dashboard.projects[0]]);
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") {
+        return Promise.resolve({
+          ...dashboard,
+          projects: frozenProjects,
+        });
+      }
+      if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
+        return Promise.reject(new ApiError(409, "DNS already exists for conflict.example.com"));
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
+
+    renderApp();
+
+    const row = await screen.findByText("alpha-web-1").then((node) => node.closest("tr"));
+    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Edit route" }));
+    fireEvent.change(within(row as HTMLTableRowElement).getByDisplayValue("alpha.example.com"), {
+      target: { value: "conflict.example.com" },
+    });
+    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Save route" }));
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(
+      alerts.some((node) =>
+        (node.textContent || "").includes("DNS already exists for conflict.example.com (HTTP 409)"),
+      ),
+    ).toBe(true);
   });
 });
