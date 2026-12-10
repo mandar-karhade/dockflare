@@ -19,6 +19,10 @@ export interface ProjectTunnel {
   status: string;
   connections: number;
   machine: string;
+  machine_key?: string;
+  host_label?: string | null;
+  origin_ip?: string | null;
+  arch?: string | null;
   route_count: number;
 }
 
@@ -48,8 +52,12 @@ export interface TunnelInfo {
   status: string;
   connections: number;
   is_local: boolean;
+  has_local_sidecar?: boolean;
   machine: string;
+  machine_key?: string;
+  host_label?: string | null;
   origin_ip: string | null;
+  arch?: string | null;
   routes: TunnelRoute[];
   sidecar: TunnelSidecar | null;
 }
@@ -60,6 +68,9 @@ export interface DashboardResponse {
   tunnels: TunnelInfo[];
   machines: Record<string, number>;
   local_ip: string | null;
+  local_arch?: string | null;
+  local_host_id?: string | null;
+  local_machine_key?: string | null;
   total_tunnels: number;
   total_projects: number;
 }
@@ -111,5 +122,4 @@ export interface EditableRoute {
   path: string;
 }
 
-export type Tab = "dashboard" | "zones";
 export type Theme = "light" | "dark";
