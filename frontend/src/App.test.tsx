@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -324,9 +325,10 @@ describe("dashboard actions", () => {
         "/tunnels/tun-alpha/ingress",
         expect.objectContaining({
           method: "PUT",
-          body: JSON.stringify([
-            { hostname: "app-stage.anywebalert.com", service: "http://web:8080", path: null },
-          ]),
+          body: JSON.stringify({
+            original: dashboard.tunnels[0]?.routes[0],
+            replacement: { hostname: "app-stage.anywebalert.com", service: "http://web:8080", path: null },
+          }),
         }),
       );
     });
@@ -406,7 +408,7 @@ describe("dashboard actions", () => {
         "/tunnels/tun-alpha/ingress",
         expect.objectContaining({
           method: "PUT",
-          body: JSON.stringify([]),
+          body: JSON.stringify({ original: dashboard.tunnels[0]?.routes[0], replacement: null }),
         }),
       );
     });
@@ -449,9 +451,10 @@ describe("dashboard actions", () => {
         "/tunnels/tun-alpha/ingress",
         expect.objectContaining({
           method: "PUT",
-          body: JSON.stringify([
-            { hostname: "alpha.example.com", service: "http://api:3000", path: null },
-          ]),
+          body: JSON.stringify({
+            original: dashboard.tunnels[0]?.routes[0],
+            replacement: { hostname: "alpha.example.com", service: "http://api:3000", path: null },
+          }),
         }),
       );
     });

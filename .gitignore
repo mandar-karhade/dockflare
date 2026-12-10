@@ -40,6 +40,7 @@ Thumbs.db
 .env.*.local
 
 # Secrets
+tunnel-recovery-*.json
 secrets/
 master_key
 

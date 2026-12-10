@@ -2,16 +2,44 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, field_validator
 
 from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_settings
+from app.clients.cloudflare.models import owns_tunnel_cname
 from app.utils.strings import is_valid_hostname
 
 router = APIRouter(prefix="/tunnels", tags=["tunnels"])
+
+
+# Order destructive operations and edits in the single backend process.
+_tunnel_write_lock = asyncio.Lock()
+
+
+async def _read_config(client: Any, account_id: str, tunnel_id: str) -> dict[str, Any]:
+    try:
+        response = await client.get_tunnel_config(account_id, tunnel_id)
+        config = response["config"]
+        if not isinstance(config, dict) or not isinstance(config.get("ingress"), list):
+            raise ValueError("Missing ingress")
+        if not all(
+            isinstance(rule, dict) and isinstance(rule.get("service"), str)
+            for rule in config["ingress"]
+        ):
+            raise ValueError("Invalid ingress")
+    except Exception as exc:
+        raise HTTPException(
+            502, "Could not read the tunnel configuration. Operation stopped."
+        ) from exc
+    return config
 
 
 async def _default_account_id(client: Any) -> str | None:
@@ -228,6 +256,10 @@ async def create_tunnel(body: TunnelCreateRequest) -> dict[str, Any]:
     cf_tunnel = await client.create_tunnel(account_id, body.name)
     tunnel_id = cf_tunnel["id"]
 
+    await client.update_tunnel_config(
+        account_id, tunnel_id, {"ingress": [{"service": "http_status:404"}]}
+    )
+
     # Fetch token
     token = await client.get_tunnel_token(account_id, tunnel_id)
 
@@ -278,6 +310,11 @@ async def create_tunnel(body: TunnelCreateRequest) -> dict[str, Any]:
 @router.delete("/{tunnel_id}")
 async def delete_tunnel(tunnel_id: str) -> dict[str, Any]:
     """Delete a CF tunnel and stop its sidecar."""
+    async with _tunnel_write_lock:
+        return await _delete_tunnel(tunnel_id)
+
+
+async def _delete_tunnel(tunnel_id: str) -> dict[str, Any]:
     client = get_cf_client()
 
     accounts = await client.list_accounts()
@@ -318,7 +355,7 @@ async def delete_tunnel(tunnel_id: str) -> dict[str, Any]:
                     zone_id = zone_map[candidate]
                     records = await client.list_dns_records(zone_id, name=hostname)
                     for r in records:
-                        if ".cfargotunnel.com" in r.get("content", ""):
+                        if owns_tunnel_cname(r, tunnel_id):
                             await client.delete_dns_record(zone_id, r["id"])
                     break
     except Exception:
@@ -367,11 +404,67 @@ class IngressUpdateRequest(BaseModel):
         return hostname
 
 
+class RouteEdit(BaseModel):
+    original: IngressUpdateRequest | None
+    replacement: IngressUpdateRequest | None
+
+
+def _edit_rule(existing: dict[str, Any], edit: IngressUpdateRequest) -> dict[str, Any]:
+    rule = {**existing, **edit.model_dump()}
+    if not rule["path"]:
+        del rule["path"]
+    return rule
+
+
+def _edit_ingress(current: list[dict[str, Any]], edit: RouteEdit) -> list[dict[str, Any]]:
+    ingress = list(current) or [{"service": "http_status:404"}]
+    if edit.original is None:
+        if edit.replacement is None:
+            raise HTTPException(422, "A new route is required.")
+        index = next(
+            (
+                i
+                for i, rule in enumerate(ingress)
+                if not rule.get("hostname") and not rule.get("path")
+            ),
+            len(ingress),
+        )
+        ingress.insert(index, _edit_rule({}, edit.replacement))
+    else:
+        matches = [
+            i
+            for i, rule in enumerate(ingress)
+            if all(rule.get(k) == v for k, v in edit.original.model_dump().items())
+        ]
+        if len(matches) != 1:
+            raise HTTPException(409, "Route changed or is ambiguous. Refresh before editing.")
+        index = matches[0]
+        if edit.replacement is None:
+            del ingress[index]
+        else:
+            ingress[index] = _edit_rule(ingress[index], edit.replacement)
+    if edit.replacement and any(
+        i != index
+        and rule.get("hostname") == edit.replacement.hostname
+        and rule.get("path") == edit.replacement.path
+        for i, rule in enumerate(ingress)
+    ):
+        raise HTTPException(409, "A route with this hostname and path already exists.")
+    return ingress
+
+
 @router.put("/{tunnel_id}/ingress")
 async def update_ingress(
-    tunnel_id: str, rules: list[IngressUpdateRequest]
+    tunnel_id: str, rules: list[IngressUpdateRequest] | RouteEdit
 ) -> dict[str, Any]:
     """Update ingress and sync DNS CNAMEs for a tunnel."""
+    async with _tunnel_write_lock:
+        return await _update_ingress(tunnel_id, rules)
+
+
+async def _update_ingress(
+    tunnel_id: str, rules: list[IngressUpdateRequest] | RouteEdit
+) -> dict[str, Any]:
     client = get_cf_client()
 
     accounts = await client.list_accounts()
@@ -379,28 +472,38 @@ async def update_ingress(
         return {"error": "No accounts found"}
     account_id = accounts[0]["id"]
 
-    # Snapshot existing hostnames so we know what DNS to clean up after the push
-    try:
-        current_config = await client.get_tunnel_config(account_id, tunnel_id)
-        current_ingress = current_config.get("config", {}).get("ingress", [])
-    except Exception:
-        current_ingress = []
-    old_hostnames = {r["hostname"] for r in current_ingress if r.get("hostname")}
-    new_hostnames = {r.hostname for r in rules}
+    config = await _read_config(client, account_id, tunnel_id)
+    current = config["ingress"]
+    if isinstance(rules, RouteEdit):
+        ingress = _edit_ingress(current, rules)
+    else:
+        # Legacy list requests replace the hostname rules. Retain their opaque options.
+        originals = {(r["hostname"], r.get("path")): r for r in current if r.get("hostname")}
+        requested = {(r.hostname, r.path) for r in rules}
+        if requested - originals.keys() and any(
+            originals[key].keys() - {"hostname", "path", "service"}
+            for key in originals.keys() - requested
+        ):
+            raise HTTPException(409, "Use a single-route edit to retain settings when renaming.")
+        replacements = iter(_edit_rule(originals.get((r.hostname, r.path), {}), r) for r in rules)
+        ingress = []
+        for rule in current:
+            if rule.get("hostname"):
+                if (rule["hostname"], rule.get("path")) in requested:
+                    replacement = next(replacements, None)
+                    if replacement is not None:
+                        ingress.append(replacement)
+            else:
+                if not rule.get("path"):
+                    ingress.extend(replacements)
+                ingress.append(rule)
+        ingress.extend(replacements)
+        if not any(not r.get("hostname") and not r.get("path") for r in ingress):
+            ingress.append({"service": "http_status:404"})
+
+    old_hostnames = {r["hostname"] for r in current if r.get("hostname")}
+    new_hostnames = {r["hostname"] for r in ingress if r.get("hostname")}
     to_remove = old_hostnames - new_hostnames
-
-    ingress: list[dict[str, Any]] = []
-    for r in rules:
-        rule: dict[str, Any] = {"hostname": r.hostname, "service": r.service}
-        if r.path:
-            rule["path"] = r.path
-        ingress.append(rule)
-    # Always add catch-all
-    ingress.append({"service": "http_status:404"})
-
-    config = {"ingress": ingress, "warp-routing": {"enabled": False}}
-    await client.update_tunnel_config(account_id, tunnel_id, config)
-
     # Sync DNS: ensure CNAMEs for the current ingress, drop CNAMEs for removed hostnames
     zones = await client.list_zones(account_id)
     zone_map: dict[str, str] = {z["name"]: z["id"] for z in zones}
@@ -415,35 +518,33 @@ async def update_ingress(
                 return zone_map[candidate]
         return None
 
+    missing = []
     for hostname in new_hostnames:
         zone_id = _resolve_zone(hostname)
         if not zone_id:
             dns_results.append({"hostname": hostname, "status": "no_zone_found"})
             continue
         existing = await client.list_dns_records(zone_id, name=hostname)
-        if any(cname_target in (r.get("content") or "") for r in existing):
-            continue
-        if existing:
-            for rec in existing:
-                if rec.get("type") in ("CNAME", "A", "AAAA"):
-                    await client.update_dns_record(
-                        zone_id, rec["id"],
-                        record_type="CNAME",
-                        content=cname_target,
-                        proxied=True,
-                    )
-                    dns_results.append({"hostname": hostname, "status": "updated"})
-                    break
-        else:
-            await client.create_dns_record(
-                zone_id,
-                record_type="CNAME",
-                name=hostname,
-                content=cname_target,
-                proxied=True,
-                comment=f"tunnel-manager:{tunnel_id}",
+        if not existing:
+            missing.append((zone_id, hostname))
+        elif hostname not in old_hostnames and not any(
+            owns_tunnel_cname(r, tunnel_id) for r in existing
+        ):
+            raise HTTPException(
+                409, f"DNS already exists for {hostname} and belongs to another target."
             )
-            dns_results.append({"hostname": hostname, "status": "created"})
+
+    await client.update_tunnel_config(account_id, tunnel_id, {**config, "ingress": ingress})
+    for zone_id, hostname in missing:
+        await client.create_dns_record(
+            zone_id,
+            record_type="CNAME",
+            name=hostname,
+            content=cname_target,
+            proxied=True,
+            comment=f"tunnel-manager:{tunnel_id}",
+        )
+        dns_results.append({"hostname": hostname, "status": "created"})
 
     for hostname in to_remove:
         zone_id = _resolve_zone(hostname)
@@ -451,17 +552,14 @@ async def update_ingress(
             continue
         existing = await client.list_dns_records(zone_id, name=hostname)
         for rec in existing:
-            if "cfargotunnel.com" in (rec.get("content") or ""):
-                try:
-                    await client.delete_dns_record(zone_id, rec["id"])
-                    dns_results.append({"hostname": hostname, "status": "deleted"})
-                except Exception:
-                    pass
+            if owns_tunnel_cname(rec, tunnel_id):
+                await client.delete_dns_record(zone_id, rec["id"])
+                dns_results.append({"hostname": hostname, "status": "deleted"})
     await get_cf_tunnel_cache().refresh_tunnel(client, account_id, tunnel_id)
 
     return {
         "tunnel_id": tunnel_id,
-        "ingress_count": len(rules),
+        "ingress_count": sum(bool(r.get("hostname")) for r in ingress),
         "dns": dns_results,
         "status": "updated",
     }
@@ -692,12 +790,33 @@ async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
     return result
 
 
+def _save_recovery_file(
+    directory: Path, tunnel_id: str, tunnel_name: str, config: dict[str, Any]
+) -> None:
+    # Keep a private, uniquely named recovery file even if a later step fails.
+    with NamedTemporaryFile(
+        mode="w",
+        prefix="tunnel-recovery-",
+        suffix=".json",
+        dir=directory,
+        delete=False,
+    ) as backup:
+        json.dump({"tunnel_id": tunnel_id, "name": tunnel_name, "config": config}, backup)
+        backup.flush()
+        os.fsync(backup.fileno())
+
+
 @router.post("/{tunnel_id}/recreate")
 async def recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
     """Recreate a tunnel: export config, delete old, create new with same routes + DNS.
 
     This is effectively token rotation — same name, same routes, fresh tunnel ID and token.
     """
+    async with _tunnel_write_lock:
+        return await _recreate_tunnel(tunnel_id)
+
+
+async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
     client = get_cf_client()
 
     accounts = await client.list_accounts()
@@ -709,12 +828,11 @@ async def recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
     old_tunnel = await client.get_tunnel(account_id, tunnel_id)
     tunnel_name = old_tunnel["name"]
 
-    ingress_rules: list[dict[str, Any]] = []
-    try:
-        config = await client.get_tunnel_config(account_id, tunnel_id)
-        ingress_rules = [r for r in config.get("config", {}).get("ingress", []) if "hostname" in r]
-    except Exception:
-        pass
+    config = await _read_config(client, account_id, tunnel_id)
+    ingress_rules = [r for r in config["ingress"] if r.get("hostname")]
+    await asyncio.to_thread(
+        _save_recovery_file, Path(get_settings().db_path).parent, tunnel_id, tunnel_name, config
+    )
 
     # 2. Find existing sidecar info before deleting
     from app.api.deps import get_docker_client
@@ -734,27 +852,17 @@ async def recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
 
     # 3. Stop and remove old sidecar
     for s in old_sidecars:
-        try:
-            await docker.stop_container(s["Id"])
-            await docker.remove_container(s["Id"], force=True)
-        except Exception:
-            pass
+        await docker.stop_container(s["Id"])
+        await docker.remove_container(s["Id"], force=True)
 
-    # 4. Delete old tunnel from CF
-    try:
-        await client.delete_tunnel(account_id, tunnel_id)
-    except Exception:
-        pass
+    await client.delete_tunnel(account_id, tunnel_id)
 
     # 5. Create new tunnel with same name
     new_tunnel = await client.create_tunnel(account_id, tunnel_name)
     new_tunnel_id = new_tunnel["id"]
 
     # 6. Apply same ingress config
-    full_ingress = list(ingress_rules)
-    full_ingress.append({"service": "http_status:404"})
-    new_config = {"ingress": full_ingress, "warp-routing": {"enabled": False}}
-    await client.update_tunnel_config(account_id, new_tunnel_id, new_config)
+    await client.update_tunnel_config(account_id, new_tunnel_id, config)
 
     # 7. Update DNS records to point to new tunnel
     zones = await client.list_zones(account_id)
@@ -780,12 +888,23 @@ async def recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
         existing = await client.list_dns_records(zone_id, name=hostname)
         if existing:
             for rec in existing:
-                if rec.get("type") in ("CNAME", "A", "AAAA"):
-                    await client.update_dns_record(zone_id, rec["id"], record_type="CNAME", content=new_cname, proxied=True)
+                if owns_tunnel_cname(rec, tunnel_id):
+                    await client.update_dns_record(
+                        zone_id, rec["id"], record_type="CNAME", content=new_cname, proxied=True
+                    )
                     dns_updates.append({"hostname": hostname, "status": "updated"})
                     break
+            else:
+                dns_updates.append({"hostname": hostname, "status": "preserved_existing"})
         else:
-            await client.create_dns_record(zone_id, record_type="CNAME", name=hostname, content=new_cname, proxied=True, comment=f"tunnel-manager:{new_tunnel_id}")
+            await client.create_dns_record(
+                zone_id,
+                record_type="CNAME",
+                name=hostname,
+                content=new_cname,
+                proxied=True,
+                comment=f"tunnel-manager:{new_tunnel_id}",
+            )
             dns_updates.append({"hostname": hostname, "status": "created"})
 
     # 8. Spawn new sidecar

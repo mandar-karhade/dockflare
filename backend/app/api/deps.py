@@ -10,7 +10,7 @@ from typing import Any
 from app.clients.cloudflare.client import CloudflareClient
 from app.clients.cloudflare.fake import FakeCloudflareClient
 from app.clients.docker.client import DockerClient
-from app.config import Settings
+from app.config import PROJECT_ENV, Settings
 from app.core.vault import VaultService
 from app.services.cf_tunnel_cache import CloudflareTunnelCache
 
@@ -28,9 +28,8 @@ def load_cf_token() -> str:
     env_token = os.environ.get("CF_TOKEN", "").strip()
     if env_token:
         return env_token
-    env_path = Path(__file__).resolve().parents[3] / ".env"
-    if env_path.exists():
-        for line in env_path.read_text().splitlines():
+    if PROJECT_ENV.exists():
+        for line in PROJECT_ENV.read_text().splitlines():
             line = line.strip()
             if line.startswith("CF_TOKEN=") and not line.startswith("#"):
                 return line.split("=", 1)[1].strip()

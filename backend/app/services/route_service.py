@@ -8,6 +8,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.cloudflare.models import owns_tunnel_cname
 from app.core.audit import audit_context
 from app.core.comments import route_comment
 from app.core.errors import NotFoundError
@@ -159,7 +160,14 @@ class RouteService:
             # 1. Delete DNS record
             if route.cf_dns_record_id:
                 try:
-                    await self._cf.delete_dns_record(route.zone_id, route.cf_dns_record_id)
+                    tunnel = await self._db.get(Tunnel, route.tunnel_id)
+                    records = await self._cf.list_dns_records(route.zone_id, name=route.hostname)
+                    if tunnel and any(
+                        r["id"] == route.cf_dns_record_id
+                        and owns_tunnel_cname(r, tunnel.cf_tunnel_id)
+                        for r in records
+                    ):
+                        await self._cf.delete_dns_record(route.zone_id, route.cf_dns_record_id)
                 except Exception:
                     logger.warning(
                         "route.dns_delete_failed",

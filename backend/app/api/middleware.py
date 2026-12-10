@@ -54,6 +54,8 @@ class BasicAuthMiddleware(BaseHTTPMiddleware):
 
     def _authorized(self, authorization: str) -> bool:
         scheme, _, encoded = authorization.partition(" ")
+        if not self.username or not self.password:
+            return False
         if scheme.lower() != "basic" or not encoded:
             return False
 
