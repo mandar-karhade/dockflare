@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json as json_mod
-import platform
 from typing import Any
 
-import httpx as _httpx
 import structlog
 from fastapi import APIRouter
 
@@ -19,6 +18,7 @@ from app.clients.docker.helpers import (
     get_networks,
 )
 from app.core import labels as lbl
+from app.services.host_info import get_local_arch, get_local_public_ip
 
 logger = structlog.get_logger()
 
@@ -38,7 +38,10 @@ async def refresh_dashboard() -> dict[str, Any]:
     if not account_id:
         return {"status": "skipped", "reason": "no_account", "tunnels": 0}
 
-    items = await get_cf_tunnel_cache().refresh_all(client, account_id)
+    items, _ = await asyncio.gather(
+        get_cf_tunnel_cache().refresh_all(client, account_id),
+        get_local_public_ip(force=True),
+    )
     return {"status": "refreshed", "tunnels": len(items)}
 
 
@@ -47,24 +50,18 @@ async def get_dashboard() -> dict[str, Any]:
     """Return a unified project-centric view of containers, tunnels, and routes."""
     client = get_cf_client()
     docker = get_docker_client()
+    cache = get_cf_tunnel_cache()
 
-    # Detect this server
-    local_public_ip: str | None = None
-    try:
-        async with _httpx.AsyncClient(timeout=5) as http:
-            resp = await http.get("https://api.ipify.org")
-            local_public_ip = resp.text.strip()
-    except Exception as exc:
-        logger.debug("dashboard.public_ip_lookup_failed", error=str(exc))
-    machine = platform.machine()
-    local_arch = "linux_amd64" if machine in ("x86_64", "AMD64") else f"linux_{machine}"
+    async def _get_cached_tunnels() -> list[Any]:
+        account_id = await _get_account_id()
+        return await cache.get_all(client, account_id) if account_id else []
 
-    # Get CF data
-    account_id = await _get_account_id()
-    cached_tunnels = await get_cf_tunnel_cache().get_all(client, account_id) if account_id else []
-
-    # Get all containers
-    all_containers = await docker.list_containers()
+    local_public_ip, cached_tunnels, all_containers = await asyncio.gather(
+        get_local_public_ip(),
+        _get_cached_tunnels(),
+        docker.list_containers(),
+    )
+    local_arch = get_local_arch()
 
     # Map tunnel_id -> sidecar container info (from local cloudflared containers)
     local_sidecar_for_tunnel: dict[str, dict[str, Any]] = {}
