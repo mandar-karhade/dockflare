@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import os
 from datetime import UTC, datetime
@@ -19,7 +18,13 @@ from pydantic import BaseModel, field_validator
 from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_settings
 from app.clients.cloudflare.models import owns_tunnel_cname
 from app.core import labels as lbl
+from app.services.dns_sync import build_zone_map, delete_owned_tunnel_dns, resolve_zone_id
 from app.services.host_info import get_local_arch, get_local_public_ip
+from app.services.sidecar_discovery import (
+    build_sidecar_labels,
+    discover_local_sidecars,
+    parse_connectors,
+)
 from app.utils.strings import is_valid_hostname
 
 logger = structlog.get_logger()
@@ -49,9 +54,11 @@ async def _read_config(client: Any, account_id: str, tunnel_id: str) -> dict[str
     return config
 
 
-async def _default_account_id(client: Any) -> str | None:
+async def _require_account_id(client: Any) -> str:
     accounts = await client.list_accounts()
-    return accounts[0]["id"] if accounts else None
+    if not accounts:
+        raise HTTPException(502, "No Cloudflare accounts accessible for the configured token")
+    return str(accounts[0]["id"])
 
 
 @router.get("")
@@ -63,11 +70,9 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
     if not account_id:
         account_id = await cache.get_default_account_id(client)
         if not account_id:
-            return {"error": "No accounts found", "tunnels": []}
+            raise HTTPException(502, "No Cloudflare accounts accessible for the configured token")
 
-    # Build container lookup: service_url -> container info
     from app.api.deps import get_docker_client
-    from app.clients.docker.helpers import get_compose_identity, get_container_name, get_networks
 
     docker = get_docker_client()
 
@@ -77,76 +82,14 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
         docker.list_containers(),
     )
     local_arch = get_local_arch()
-
-    # Map tunnel_id -> sidecar info (project, network, container name)
-    local_sidecar_info: dict[str, dict[str, Any]] = {}
-
-    for attrs in all_containers:
-        image = attrs.get("Config", {}).get("Image", "")
-        if "cloudflared" not in image.lower():
-            continue
-
-        project, service = get_compose_identity(attrs)
-        name = get_container_name(attrs)
-        nets = get_networks(attrs)
-        container_labels = attrs.get("Config", {}).get("Labels", {})
-
-        # Extract tunnel UUID from manager label or token
-        tunnel_uuid = ""
-        cf_id = container_labels.get(lbl.TUNNEL_CF_ID, "")
-        if cf_id:
-            tunnel_uuid = cf_id
-        else:
-            cmd = attrs.get("Config", {}).get("Cmd") or []
-            token_value = ""
-            for i, arg in enumerate(cmd):
-                if arg == "--token" and i + 1 < len(cmd):
-                    token_value = cmd[i + 1]
-                    break
-            if not token_value:
-                for env in attrs.get("Config", {}).get("Env") or []:
-                    if env.startswith("TUNNEL_TOKEN="):
-                        token_value = env.split("=", 1)[1]
-                        break
-            if token_value:
-                try:
-                    decoded = base64.b64decode(token_value + "==")
-                    token_data = json.loads(decoded)
-                    tunnel_uuid = token_data.get("t", "")
-                except Exception as exc:
-                    logger.debug("tunnels.sidecar_token_decode_failed", error=str(exc))
-
-        if tunnel_uuid:
-            local_sidecar_info[tunnel_uuid] = {
-                "sidecar_name": name,
-                "compose_project": project,
-                "networks": [n for n in nets if n != "bridge"] or nets,
-                "status": attrs["State"]["Status"],
-            }
+    local_sidecar_info = discover_local_sidecars(all_containers)
 
     tunnels: list[dict[str, Any]] = []
 
     for cached in cached_tunnels:
         t = cached.tunnel
         tunnel_id = t["id"]
-        raw_conns = cached.connections
-
-        # The connections endpoint returns a list of connector objects,
-        # each with a "conns" array of individual connections
-        conns: list[dict[str, Any]] = []
-        origin_ip: str | None = None
-        connector_arch: str | None = None
-        for connector in raw_conns:
-            if not connector_arch:
-                connector_arch = connector.get("arch")
-            if not origin_ip:
-                origin_ip = (
-                    connector.get("conns", [{}])[0].get("origin_ip")
-                    if connector.get("conns")
-                    else None
-                )
-            for c in connector.get("conns", []):
-                conns.append(c)
+        conns, origin_ip, connector_arch = parse_connectors(cached.connections)
 
         ingress_rules: list[dict[str, Any]] = cached.config.get("config", {}).get("ingress", [])
 
@@ -203,15 +146,7 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
                 "route_count": len([r for r in ingress_rules if "hostname" in r]),
                 "is_local": is_local,
                 "machine": machine_id,
-                # Sidecar info at the tunnel level (not per-route)
-                "sidecar": {
-                    "name": sidecar["sidecar_name"],
-                    "project": sidecar["compose_project"],
-                    "networks": sidecar["networks"],
-                    "status": sidecar["status"],
-                }
-                if sidecar
-                else None,
+                "sidecar": sidecar,
             }
         )
 
@@ -243,11 +178,7 @@ class TunnelCreateRequest(BaseModel):
 async def create_tunnel(body: TunnelCreateRequest) -> dict[str, Any]:
     """Create a new CF tunnel and spawn a cloudflared sidecar."""
     client = get_cf_client()
-
-    accounts = await client.list_accounts()
-    if not accounts:
-        return {"error": "No accounts found"}
-    account_id = accounts[0]["id"]
+    account_id = await _require_account_id(client)
 
     # Create tunnel in CF
     cf_tunnel = await client.create_tunnel(account_id, body.name)
@@ -263,7 +194,6 @@ async def create_tunnel(body: TunnelCreateRequest) -> dict[str, Any]:
     # Spawn cloudflared sidecar
     from app.api.deps import get_docker_client
     from app.clients.docker.helpers import resolve_compose_networks, sidecar_name
-    from app.core import labels as lbl
 
     docker = get_docker_client()
     project = body.primary_compose_project or "standalone"
@@ -276,14 +206,12 @@ async def create_tunnel(body: TunnelCreateRequest) -> dict[str, Any]:
         body.primary_compose_service,
     )
 
-    sidecar_labels = {
-        lbl.TUNNEL_ID: tunnel_id,
-        lbl.TUNNEL_CF_ID: tunnel_id,
-        lbl.TUNNEL_NAME: body.name,
-        lbl.TARGET_PROJECT: project,
-        lbl.TARGET_SERVICE: service,
-        lbl.SIDECAR_ROLE: "cloudflared-sidecar",
-    }
+    sidecar_labels = build_sidecar_labels(
+        tunnel_id=tunnel_id,
+        tunnel_name=body.name,
+        project=project,
+        service=service,
+    )
 
     sidecar = await docker.spawn_cloudflared(
         name=container_name,
@@ -313,15 +241,10 @@ async def delete_tunnel(tunnel_id: str) -> dict[str, Any]:
 
 async def _delete_tunnel(tunnel_id: str) -> dict[str, Any]:
     client = get_cf_client()
-
-    accounts = await client.list_accounts()
-    if not accounts:
-        return {"error": "No accounts found"}
-    account_id = accounts[0]["id"]
+    account_id = await _require_account_id(client)
 
     # Find and stop sidecar container
     from app.api.deps import get_docker_client
-    from app.core import labels as lbl
 
     docker = get_docker_client()
     sidecars = await docker.find_by_label(lbl.TUNNEL_CF_ID, tunnel_id)
@@ -338,23 +261,9 @@ async def _delete_tunnel(tunnel_id: str) -> dict[str, Any]:
         config = await client.get_tunnel_config(account_id, tunnel_id)
         ingress = config.get("config", {}).get("ingress", [])
         zones = await client.list_zones(account_id)
-        zone_map = {z["name"]: z["id"] for z in zones}
-
-        for rule in ingress:
-            hostname = rule.get("hostname")
-            if not hostname:
-                continue
-            # Find zone for this hostname
-            parts = hostname.split(".")
-            for i in range(len(parts) - 1):
-                candidate = ".".join(parts[i:])
-                if candidate in zone_map:
-                    zone_id = zone_map[candidate]
-                    records = await client.list_dns_records(zone_id, name=hostname)
-                    for r in records:
-                        if owns_tunnel_cname(r, tunnel_id):
-                            await client.delete_dns_record(zone_id, r["id"])
-                    break
+        zone_map = build_zone_map(zones)
+        hostnames = [rule["hostname"] for rule in ingress if rule.get("hostname")]
+        await delete_owned_tunnel_dns(client, zone_map, tunnel_id, hostnames)
     except Exception as exc:
         logger.warning("tunnels.dns_cleanup_failed", tunnel_id=tunnel_id, error=str(exc))
 
@@ -369,9 +278,7 @@ async def _delete_tunnel(tunnel_id: str) -> dict[str, Any]:
 async def refresh_tunnel(tunnel_id: str) -> dict[str, Any]:
     """Force-refresh one tunnel's cached Cloudflare status and config."""
     client = get_cf_client()
-    account_id = await _default_account_id(client)
-    if not account_id:
-        return {"error": "No accounts found"}
+    account_id = await _require_account_id(client)
 
     cached = await get_cf_tunnel_cache().refresh_tunnel(client, account_id, tunnel_id)
     conns = [conn for connector in cached.connections for conn in connector.get("conns", [])]
@@ -463,11 +370,7 @@ async def _update_ingress(
     tunnel_id: str, rules: list[IngressUpdateRequest] | RouteEdit
 ) -> dict[str, Any]:
     client = get_cf_client()
-
-    accounts = await client.list_accounts()
-    if not accounts:
-        return {"error": "No accounts found"}
-    account_id = accounts[0]["id"]
+    account_id = await _require_account_id(client)
 
     config = await _read_config(client, account_id, tunnel_id)
     current = config["ingress"]
@@ -503,21 +406,13 @@ async def _update_ingress(
     to_remove = old_hostnames - new_hostnames
     # Sync DNS: ensure CNAMEs for the current ingress, drop CNAMEs for removed hostnames
     zones = await client.list_zones(account_id)
-    zone_map: dict[str, str] = {z["name"]: z["id"] for z in zones}
+    zone_map = build_zone_map(zones)
     cname_target = f"{tunnel_id}.cfargotunnel.com"
     dns_results: list[dict[str, str]] = []
 
-    def _resolve_zone(hostname: str) -> str | None:
-        parts = hostname.lstrip("*.").split(".")
-        for i in range(len(parts) - 1):
-            candidate = ".".join(parts[i:])
-            if candidate in zone_map:
-                return zone_map[candidate]
-        return None
-
     missing = []
     for hostname in new_hostnames:
-        zone_id = _resolve_zone(hostname)
+        zone_id = resolve_zone_id(hostname, zone_map)
         if not zone_id:
             dns_results.append({"hostname": hostname, "status": "no_zone_found"})
             continue
@@ -543,15 +438,7 @@ async def _update_ingress(
         )
         dns_results.append({"hostname": hostname, "status": "created"})
 
-    for hostname in to_remove:
-        zone_id = _resolve_zone(hostname)
-        if not zone_id:
-            continue
-        existing = await client.list_dns_records(zone_id, name=hostname)
-        for rec in existing:
-            if owns_tunnel_cname(rec, tunnel_id):
-                await client.delete_dns_record(zone_id, rec["id"])
-                dns_results.append({"hostname": hostname, "status": "deleted"})
+    dns_results.extend(await delete_owned_tunnel_dns(client, zone_map, tunnel_id, to_remove))
     await get_cf_tunnel_cache().refresh_tunnel(client, account_id, tunnel_id)
 
     return {
@@ -566,11 +453,7 @@ async def _update_ingress(
 async def export_tunnel_config(tunnel_id: str) -> dict[str, Any]:
     """Export a tunnel's full config (name + ingress rules) for backup/recreation."""
     client = get_cf_client()
-
-    accounts = await client.list_accounts()
-    if not accounts:
-        return {"error": "No accounts found"}
-    account_id = accounts[0]["id"]
+    account_id = await _require_account_id(client)
 
     tunnel = await client.get_tunnel(account_id, tunnel_id)
 
@@ -605,11 +488,7 @@ class ImportTunnelRequest(BaseModel):
 async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
     """Create a new tunnel from an exported config. Effectively rotates the token."""
     client = get_cf_client()
-
-    accounts = await client.list_accounts()
-    if not accounts:
-        return {"error": "No accounts found"}
-    account_id = accounts[0]["id"]
+    account_id = await _require_account_id(client)
 
     # 1. Create new tunnel
     cf_tunnel = await client.create_tunnel(account_id, body.tunnel_name)
@@ -623,7 +502,7 @@ async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
 
     # 3. Create DNS records for each hostname
     zones = await client.list_zones(account_id)
-    zone_map: dict[str, str] = {z["name"]: z["id"] for z in zones}
+    zone_map = build_zone_map(zones)
     cname_target = f"{tunnel_id}.cfargotunnel.com"
     dns_results: list[dict[str, str]] = []
 
@@ -631,14 +510,7 @@ async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
         hostname = rule.get("hostname")
         if not hostname:
             continue
-        # Find zone
-        parts = hostname.split(".")
-        zone_id = None
-        for i in range(len(parts) - 1):
-            candidate = ".".join(parts[i:])
-            if candidate in zone_map:
-                zone_id = zone_map[candidate]
-                break
+        zone_id = resolve_zone_id(hostname, zone_map)
         if not zone_id:
             dns_results.append({"hostname": hostname, "status": "no_zone_found"})
             continue
@@ -683,7 +555,6 @@ async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
 
         from app.api.deps import get_docker_client
         from app.clients.docker.helpers import resolve_compose_networks, sidecar_name
-        from app.core import labels as lbl
 
         docker = get_docker_client()
         project = body.target_compose_project or "standalone"
@@ -696,14 +567,12 @@ async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
             body.target_compose_service,
         )
 
-        sidecar_labels = {
-            lbl.TUNNEL_ID: tunnel_id,
-            lbl.TUNNEL_CF_ID: tunnel_id,
-            lbl.TUNNEL_NAME: body.tunnel_name,
-            lbl.TARGET_PROJECT: project,
-            lbl.TARGET_SERVICE: service,
-            lbl.SIDECAR_ROLE: "cloudflared-sidecar",
-        }
+        sidecar_labels = build_sidecar_labels(
+            tunnel_id=tunnel_id,
+            tunnel_name=body.tunnel_name,
+            project=project,
+            service=service,
+        )
 
         sidecar = await docker.spawn_cloudflared(
             name=container_name,
@@ -746,11 +615,7 @@ async def recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
 
 async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
     client = get_cf_client()
-
-    accounts = await client.list_accounts()
-    if not accounts:
-        return {"error": "No accounts found"}
-    account_id = accounts[0]["id"]
+    account_id = await _require_account_id(client)
 
     # 1. Export current config
     old_tunnel = await client.get_tunnel(account_id, tunnel_id)
@@ -765,7 +630,6 @@ async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
     # 2. Find existing sidecar info before deleting
     from app.api.deps import get_docker_client
     from app.clients.docker.helpers import get_networks, resolve_compose_networks, sidecar_name
-    from app.core import labels as lbl
 
     docker = get_docker_client()
     old_sidecars = await docker.find_by_label(lbl.TUNNEL_CF_ID, tunnel_id)
@@ -794,7 +658,7 @@ async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
 
     # 7. Update DNS records to point to new tunnel
     zones = await client.list_zones(account_id)
-    zone_map: dict[str, str] = {z["name"]: z["id"] for z in zones}
+    zone_map = build_zone_map(zones)
     new_cname = f"{new_tunnel_id}.cfargotunnel.com"
     dns_updates: list[dict[str, str]] = []
 
@@ -802,13 +666,7 @@ async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
         hostname = rule.get("hostname")
         if not hostname:
             continue
-        parts = hostname.split(".")
-        zone_id = None
-        for i in range(len(parts) - 1):
-            candidate = ".".join(parts[i:])
-            if candidate in zone_map:
-                zone_id = zone_map[candidate]
-                break
+        zone_id = resolve_zone_id(hostname, zone_map)
         if not zone_id:
             dns_updates.append({"hostname": hostname, "status": "no_zone"})
             continue
@@ -847,14 +705,12 @@ async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
         old_sidecar_service,
     )
 
-    sidecar_labels = {
-        lbl.TUNNEL_ID: new_tunnel_id,
-        lbl.TUNNEL_CF_ID: new_tunnel_id,
-        lbl.TUNNEL_NAME: tunnel_name,
-        lbl.TARGET_PROJECT: project,
-        lbl.TARGET_SERVICE: service,
-        lbl.SIDECAR_ROLE: "cloudflared-sidecar",
-    }
+    sidecar_labels = build_sidecar_labels(
+        tunnel_id=new_tunnel_id,
+        tunnel_name=tunnel_name,
+        project=project,
+        service=service,
+    )
 
     new_sidecar = await docker.spawn_cloudflared(
         name=container_name,
