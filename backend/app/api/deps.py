@@ -1,4 +1,4 @@
-"""Common FastAPI dependencies — CF client, Docker client, DB session, Vault."""
+"""Common FastAPI dependencies — CF client, Docker client, and tunnel cache."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from pathlib import Path
 from app.clients.cloudflare.client import CloudflareClient
 from app.clients.docker.client import DockerClient
 from app.config import PROJECT_ENV, Settings
-from app.core.vault import VaultService
 from app.services.cf_tunnel_cache import CloudflareTunnelCache
 
 
@@ -36,7 +35,6 @@ def load_cf_token() -> str:
 
 _cf_client: CloudflareClient | None = None
 _docker_client: DockerClient | None = None
-_vault: VaultService | None = None
 _cf_tunnel_cache: CloudflareTunnelCache | None = None
 
 
@@ -56,14 +54,6 @@ def get_docker_client() -> DockerClient:
         settings = get_settings()
         _docker_client = DockerClient(base_url=settings.docker_host)
     return _docker_client
-
-
-def get_vault() -> VaultService:
-    global _vault
-    if _vault is None:
-        settings = get_settings()
-        _vault = VaultService(key=settings.get_master_key())
-    return _vault
 
 
 def get_cf_tunnel_cache() -> CloudflareTunnelCache:

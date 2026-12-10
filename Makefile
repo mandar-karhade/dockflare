@@ -1,4 +1,4 @@
-.PHONY: setup dev dev-backend dev-frontend test lint typecheck build db-migrate db-reset clean
+.PHONY: setup dev dev-backend dev-frontend test lint typecheck build clean
 
 VENV := .venv/bin
 PYTHON := $(VENV)/python
@@ -61,14 +61,6 @@ format:
 build:
 	cd frontend && npm run build
 	docker build -f docker/Dockerfile -t tunnel-manager:dev .
-
-# Database
-db-migrate:
-	cd backend && $(CURDIR)/$(VENV)/alembic upgrade head
-
-db-reset:
-	rm -f backend/tm.db backend/tm.db-wal backend/tm.db-shm
-	cd backend && $(CURDIR)/$(VENV)/alembic upgrade head
 
 # Docker compose dev
 up:

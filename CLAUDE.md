@@ -9,7 +9,7 @@ Before answering any question, reason step by step. Many questions contain subtl
 
 Dockflare is an active full-stack self-hosted Cloudflare Tunnel & Docker management plane:
 
-- **Backend (`backend/`):** Python 3.12+, FastAPI, SQLModel + SQLAlchemy, Alembic, `httpx`, `docker` SDK, `cryptography`, `structlog`, `tenacity`, `pytest`, `ruff`, `mypy`
+- **Backend (`backend/`):** Python 3.12+, FastAPI, Pydantic v2, `httpx`, `docker` SDK, `structlog`, `tenacity`, `pytest`, `ruff`, `mypy` (stateless — Cloudflare API & Docker daemon are live sources of truth)
 - **Frontend (`frontend/`):** React 18 / TypeScript / TanStack Query / Tailwind CSS / Vite / Vitest (`npm`)
 - **Deploy (`docker/`, `deploy.sh`, `server-inventory.json`):** Docker Compose + `tecnativa/docker-socket-proxy` + Nginx + Cloudflare Tunnel HTTPS deployment validated against `server-inventory.json`
 - **Design specs (`docs/design/`):** Original 14-document architecture and roadmap specification

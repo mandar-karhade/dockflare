@@ -33,16 +33,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("TM_BASIC_AUTH_PASSWORD", "DOCKFLARE_BASIC_AUTH_PASSWORD"),
     )
 
-    # Database
+    # Runtime data directory marker (parent directory stores recovery & HTTPS deploy state)
     db_path: str = "tm.db"
-
-    @property
-    def db_url(self) -> str:
-        return f"sqlite+aiosqlite:///{self.db_path}"
-
-    # Secrets
-    master_key_path: str = "/run/secrets/master_key"
-    master_key_hex: str = ""  # fallback for dev (hex-encoded 32 bytes)
 
     # Docker
     docker_host: str = "tcp://socket-proxy:2375"
@@ -50,21 +42,7 @@ class Settings(BaseSettings):
     # Cloudflare
     cloudflared_image: str = DEFAULT_CLOUDFLARED_IMAGE
 
-    # Rotation defaults
-    rotation_jitter_hours: int = 2
-    rotation_stagger_minutes: int = 5
-
     # CORS (dev only)
     cors_origins: list[str] = ["http://localhost:5173"]
 
     model_config = {"env_prefix": "TM_", "env_file": PROJECT_ENV, "extra": "ignore"}
-
-    def get_master_key(self) -> bytes:
-        """Resolve master key from file or hex env var."""
-        key_path = Path(self.master_key_path)
-        if key_path.exists():
-            return key_path.read_bytes().strip()
-        if self.master_key_hex:
-            return bytes.fromhex(self.master_key_hex)
-        # Dev fallback: deterministic key (NOT for production)
-        return b"\x00" * 32

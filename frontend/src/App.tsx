@@ -99,7 +99,7 @@ interface ContainersResponse {
   projects: Record<string, { compose_service: string | null; name: string; exposed_ports: number[]; status: string; is_cloudflared: boolean }[]>;
 }
 
-type Tab = "dashboard" | "tunnels" | "zones";
+type Tab = "dashboard" | "zones";
 type Theme = "light" | "dark";
 type DashboardColumnId = (typeof DASHBOARD_COLUMNS)[number]["id"];
 type DashboardColumnVisibility = Record<DashboardColumnId, boolean>;

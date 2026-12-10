@@ -28,12 +28,9 @@ services:
       TM_DEBUG: "true"
       TM_DB_PATH: /app/data/tm.db
       TM_DOCKER_HOST: tcp://socket-proxy:2375
-      TM_MASTER_KEY_HEX: "0000000000000000000000000000000000000000000000000000000000000000"
       TM_CORS_ORIGINS: '["http://localhost:5173","http://localhost:8088"]'
     volumes:
       - ../backend/app:/app/app
-      - ../backend/alembic:/app/alembic
-      - ../backend/alembic.ini:/app/alembic.ini
       - dev-data:/app/data
     depends_on:
       - socket-proxy
