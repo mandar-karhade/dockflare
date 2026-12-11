@@ -27,7 +27,11 @@ import {
   type HostGroup,
 } from "@/lib/grouping";
 import { buildDraftRoutes, toApiRoute } from "@/lib/routes";
-import { buildLocalProjectServices, buildTunnelServices } from "@/lib/services";
+import {
+  buildLocalProjectServices,
+  buildProjectServiceOptions,
+  buildTunnelServices,
+} from "@/lib/services";
 import type {
   DashboardResponse,
   DraftTunnel,
@@ -121,6 +125,8 @@ const ProjectDetailView = ({
     }
     return [];
   }, [localProject, remoteTunnel, tunnelRoutes, activeTunnelSummary]);
+
+  const serviceOptions = useMemo(() => buildProjectServiceOptions(services), [services]);
 
   const getDraft = (key: string, initial: EditableRoute) => routeDrafts[key] ?? initial;
 
@@ -435,6 +441,8 @@ const ProjectDetailView = ({
               <ServiceCard
                 key={service.id}
                 service={service}
+                projectName={projectTitle}
+                serviceOptions={serviceOptions}
                 hasTunnel={Boolean(activeTunnelSummary)}
                 editingRouteKey={editingRouteKey}
                 savingRouteKey={savingRouteKey}
@@ -479,6 +487,8 @@ const ProjectDetailView = ({
             {addingGlobalRoute && activeTunnelSummary && (
               <NewServiceRouteCard
                 route={newGlobalRoute}
+                projectName={projectTitle}
+                serviceOptions={serviceOptions}
                 isSaving={savingRouteKey === "__new_global__"}
                 onChange={(patch) => {
                   setNewGlobalRoute((current) => ({ ...current, ...patch }));
