@@ -36,19 +36,26 @@ export const ThemeToggle = ({ theme, onToggle }: { theme: Theme; onToggle: () =>
 
 export const TunnelSummary = ({
   tunnel,
+  hideName = false,
 }: {
   tunnel: Pick<ProjectTunnel, "name" | "status" | "connections" | "machine">;
+  hideName?: boolean;
 }) => (
   <div>
-    <span
-      className={`text-xs font-medium ${tunnel.status === "connected" ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"}`}
-    >
-      {tunnel.name}
-    </span>
-    <div className="text-xs text-muted-foreground">
-      {tunnel.status === "connected"
-        ? `connected · ${String(tunnel.connections)} Cloudflare connection${tunnel.connections === 1 ? "" : "s"}`
-        : "offline"}
+    {!hideName && (
+      <span
+        className={`text-xs font-medium ${tunnel.status === "connected" ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"}`}
+      >
+        {tunnel.name}
+      </span>
+    )}
+    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      {hideName && <StatusDot status={tunnel.status} />}
+      <span>
+        {tunnel.status === "connected"
+          ? `connected · ${String(tunnel.connections)} Cloudflare connection${tunnel.connections === 1 ? "" : "s"}`
+          : "offline"}
+      </span>
     </div>
     {tunnel.machine !== "unknown" && (
       <div className="font-mono text-[10px] text-muted-foreground">{tunnel.machine}</div>

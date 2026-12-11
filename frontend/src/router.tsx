@@ -6,9 +6,13 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { RootLayout } from "@/components/RootLayout";
-import { OverviewPage } from "@/pages/OverviewPage";
-import { ProjectDetailPage } from "@/pages/ProjectDetailPage";
-import { TunnelDetailPage } from "@/pages/TunnelDetailPage";
+import { DeviceDetailPage } from "@/pages/DeviceDetailPage";
+import { DevicesPage } from "@/pages/DevicesPage";
+import {
+  LegacyProjectPage,
+  LegacyTunnelPage,
+  ProjectDetailPage,
+} from "@/pages/ProjectDetailPage";
 import { ZonesView } from "@/pages/ZonesView";
 
 const rootRoute = createRootRoute({
@@ -18,19 +22,31 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: OverviewPage,
+  component: DevicesPage,
 });
 
-const projectDetailRoute = createRoute({
+const deviceDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/projects/$projectName",
+  path: "/devices/$deviceId",
+  component: DeviceDetailPage,
+});
+
+const deviceProjectDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/devices/$deviceId/projects/$projectId",
   component: ProjectDetailPage,
 });
 
-const tunnelDetailRoute = createRoute({
+const legacyProjectDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/projects/$projectName",
+  component: LegacyProjectPage,
+});
+
+const legacyTunnelDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tunnels/$tunnelId",
-  component: TunnelDetailPage,
+  component: LegacyTunnelPage,
 });
 
 const zonesRoute = createRoute({
@@ -41,8 +57,10 @@ const zonesRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
-  projectDetailRoute,
-  tunnelDetailRoute,
+  deviceDetailRoute,
+  deviceProjectDetailRoute,
+  legacyProjectDetailRoute,
+  legacyTunnelDetailRoute,
   zonesRoute,
 ]);
 

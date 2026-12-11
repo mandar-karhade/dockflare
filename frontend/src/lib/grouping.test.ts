@@ -1,19 +1,55 @@
 import { describe, expect, test } from "vitest";
-import { buildHostGroups, buildIpFilterOptions } from "@/lib/grouping";
-import type { DashboardResponse } from "@/types/dockflare";
+import {
+  buildHostGroups,
+  buildIpFilterOptions,
+  findHostDockflareUrl,
+  findHostGroup,
+  getDeviceStats,
+} from "@/lib/grouping";
+import type { DashboardResponse, TunnelInfo } from "@/types/dockflare";
 
 const makeDashboard = (): DashboardResponse => ({
   projects: [
     {
       project: "beta",
       networks: ["beta_default"],
-      containers: [],
+      containers: [
+        {
+          container_id: "beta-1",
+          name: "beta-api-1",
+          service: "api",
+          image: "node",
+          status: "running",
+          ports: [3000],
+          networks: ["beta_default"],
+          is_cloudflared: false,
+          hostname: null,
+          target_service_url: null,
+          tunnel_name: null,
+          tunnel_id: null,
+        },
+      ],
       tunnel: null,
     },
     {
       project: "alpha",
       networks: ["alpha_default"],
-      containers: [],
+      containers: [
+        {
+          container_id: "alpha-1",
+          name: "alpha-web-1",
+          service: "web",
+          image: "nginx",
+          status: "running",
+          ports: [8080],
+          networks: ["alpha_default"],
+          is_cloudflared: false,
+          hostname: "alpha.example.com",
+          target_service_url: "http://web:8080",
+          tunnel_name: "alpha-tunnel",
+          tunnel_id: "tun-alpha",
+        },
+      ],
       tunnel: {
         tunnel_id: "tun-alpha",
         name: "alpha-tunnel",
@@ -58,7 +94,12 @@ const makeDashboard = (): DashboardResponse => ({
       origin_ip: "98.40.139.139",
       arch: "arm64",
       routes: [{ hostname: "alpha.example.com", service: "http://web:8080", path: null }],
-      sidecar: { name: "cftunnel-alpha", project: "alpha", networks: ["alpha_default"], status: "running" },
+      sidecar: {
+        name: "cftunnel-alpha",
+        project: "alpha",
+        networks: ["alpha_default"],
+        status: "running",
+      },
     },
     {
       tunnel_id: "tun-171h",
@@ -72,7 +113,9 @@ const makeDashboard = (): DashboardResponse => ({
       host_label: "171H",
       origin_ip: "98.40.139.139",
       arch: "amd64",
-      routes: [{ hostname: "171h-dockflare.abbrv8.com", service: "http://frontend:80", path: null }],
+      routes: [
+        { hostname: "171h-dockflare.abbrv8.com", service: "http://frontend:80", path: null },
+      ],
       sidecar: null,
     },
     {
@@ -121,8 +164,12 @@ const makeDashboard = (): DashboardResponse => ({
 });
 
 describe("buildHostGroups", () => {
-  test("groups by IP and machine ID, pinning This Host first and Offline last", () => {
-    const groups = buildHostGroups(makeDashboard());
+  test("groups devices by IP and machine ID, generates URL slugs, and computes stats", () => {
+    const dashboard = makeDashboard();
+    const groups = buildHostGroups(dashboard);
+    const tunnelById = new Map<string, TunnelInfo>(
+      dashboard.tunnels.map((t) => [t.tunnel_id, t]),
+    );
 
     expect(groups.map((g) => g.key)).toEqual([
       "98.40.139.139::MacBook",
@@ -130,17 +177,33 @@ describe("buildHostGroups", () => {
       "152.53.135.70::070R",
       "offline",
     ]);
-    expect(groups[0]?.isLocalHost).toBe(true);
-    expect(groups[0]?.projects.map((p) => p.project)).toEqual(["alpha", "beta"]);
-    expect(groups[0]?.standalone.map((c) => c.name)).toEqual(["watchtower"]);
-    expect(groups[1]?.machineLabel).toBe("171H · amd64");
-    expect(groups[2]?.machineLabel).toBe("070R · amd64");
-    expect(groups[3]?.isOffline).toBe(true);
+    expect(groups.map((g) => g.slug)).toEqual([
+      "98.40.139.139--MacBook",
+      "98.40.139.139--171H",
+      "152.53.135.70--070R",
+      "offline",
+    ]);
+
+    const [localGroup, host171] = groups;
+    if (!localGroup || !host171) throw new Error("Expected local and 171H groups");
+    expect(findHostGroup(groups, "98.40.139.139--171H")?.machineLabel).toBe("171H · amd64");
+    expect(findHostDockflareUrl(host171)).toBe("https://171h-dockflare.abbrv8.com");
+    expect(findHostDockflareUrl(localGroup)).toBeNull();
+
+    const localStats = getDeviceStats(localGroup, tunnelById);
+    expect(localStats).toEqual({
+      projectCount: 2,
+      connectedCount: 1,
+      routeCount: 1,
+      runningContainers: 3,
+      totalContainers: 3,
+      previewNames: ["alpha", "beta"],
+    });
 
     const ipOptions = buildIpFilterOptions(groups);
     expect(ipOptions).toEqual([
-      { value: "all", label: "All", count: 5 },
-      { value: "98.40.139.139", label: "98.40.139.139", count: 3 },
+      { value: "all", label: "All", count: 4 },
+      { value: "98.40.139.139", label: "98.40.139.139", count: 2 },
       { value: "152.53.135.70", label: "152.53.135.70", count: 1 },
       { value: "offline", label: "Offline", count: 1 },
     ]);
