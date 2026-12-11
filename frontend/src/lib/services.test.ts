@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   buildLocalProjectServices,
+  buildProjectServiceOptions,
   buildTunnelServices,
   countUniqueTunnelServices,
   parseServiceTarget,
@@ -124,5 +125,9 @@ describe("services helpers", () => {
     expect(services.map((s) => s.name)).toEqual(["backend", "web"]);
     expect(services[0]?.ports).toEqual([5571]);
     expect(services[1]?.routes).toHaveLength(2);
+    expect(buildProjectServiceOptions(services)).toEqual([
+      { service: "backend", value: "http://backend:5571", status: "connected" },
+      { service: "web", value: "http://web:5570", status: "connected" },
+    ]);
   });
 });

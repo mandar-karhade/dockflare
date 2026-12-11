@@ -2,16 +2,20 @@ import { Check, ExternalLink, Globe, Pencil, Plus, Trash2, X } from "lucide-reac
 import { ServicePicker } from "@/components/ServicePicker";
 import { ActionIcon, Btn, StatusDot } from "@/components/ui";
 import { sanitizeHostname } from "@/lib/routes";
-import type { ProjectServiceItem } from "@/lib/services";
+import type { ProjectServiceItem, ServiceOption } from "@/lib/services";
 import type { EditableRoute, TunnelRoute } from "@/types/dockflare";
 
 const routeInputClass = "w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs";
 
 const RouteEditorFields = ({
   route,
+  serviceOptions,
+  projectName,
   onChange,
 }: {
   route: EditableRoute;
+  serviceOptions: ServiceOption[];
+  projectName: string;
   onChange: (patch: Partial<EditableRoute>) => void;
 }) => (
   <div className="space-y-2">
@@ -20,6 +24,8 @@ const RouteEditorFields = ({
       <ServicePicker
         label="Target"
         value={route.service}
+        options={serviceOptions}
+        projectName={projectName}
         onChange={(service) => {
           onChange({ service });
         }}
@@ -60,6 +66,8 @@ const statusLabelForService = (service: ProjectServiceItem): string => {
 
 export interface ServiceCardProps {
   service: ProjectServiceItem;
+  projectName: string;
+  serviceOptions: ServiceOption[];
   hasTunnel: boolean;
   editingRouteKey: string | null;
   savingRouteKey: string | null;
@@ -82,6 +90,8 @@ export interface ServiceCardProps {
 
 export const ServiceCard = ({
   service,
+  projectName,
+  serviceOptions,
   hasTunnel,
   editingRouteKey,
   savingRouteKey,
@@ -171,6 +181,8 @@ export const ServiceCard = ({
                   <div className="space-y-2.5">
                     <RouteEditorFields
                       route={draft}
+                      serviceOptions={serviceOptions}
+                      projectName={projectName}
                       onChange={(patch) => {
                         onUpdateDraft(key, initial, patch);
                       }}
@@ -262,7 +274,12 @@ export const ServiceCard = ({
               <div className="mb-2 text-xs font-medium text-primary">
                 {service.routes.length === 0 ? "Expose service" : "Add route"}
               </div>
-              <RouteEditorFields route={newServiceRoute} onChange={onUpdateNewServiceRoute} />
+              <RouteEditorFields
+                route={newServiceRoute}
+                serviceOptions={serviceOptions}
+                projectName={projectName}
+                onChange={onUpdateNewServiceRoute}
+              />
               <div className="mt-2.5 flex items-center justify-end gap-1.5">
                 <ActionIcon
                   label={isSavingAdd ? "Saving route" : "Save route"}
@@ -331,12 +348,16 @@ export const ServiceCard = ({
 
 export const NewServiceRouteCard = ({
   route,
+  projectName,
+  serviceOptions,
   isSaving,
   onChange,
   onSave,
   onCancel,
 }: {
   route: EditableRoute;
+  projectName: string;
+  serviceOptions: ServiceOption[];
   isSaving: boolean;
   onChange: (patch: Partial<EditableRoute>) => void;
   onSave: () => void;
@@ -350,7 +371,12 @@ export const NewServiceRouteCard = ({
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-sm font-semibold text-primary">New service route</h4>
       </div>
-      <RouteEditorFields route={route} onChange={onChange} />
+      <RouteEditorFields
+        route={route}
+        serviceOptions={serviceOptions}
+        projectName={projectName}
+        onChange={onChange}
+      />
     </div>
     <div className="mt-4 flex items-center justify-end gap-1.5 border-t border-primary/20 pt-3">
       <ActionIcon

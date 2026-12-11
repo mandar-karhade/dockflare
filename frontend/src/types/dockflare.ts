@@ -103,19 +103,6 @@ export interface DraftTunnel {
   routes: TunnelRoute[];
 }
 
-export interface ContainersResponse {
-  projects: Record<
-    string,
-    {
-      compose_service: string | null;
-      name: string;
-      exposed_ports: number[];
-      status: string;
-      is_cloudflared: boolean;
-    }[]
-  >;
-}
-
 export interface EditableRoute {
   hostname: string;
   service: string;

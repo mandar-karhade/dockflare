@@ -216,21 +216,6 @@ describe("Dockflare devices, projects, and service cards", () => {
           total: 1,
         });
       }
-      if (path === "/containers") {
-        return Promise.resolve({
-          projects: {
-            beta: [
-              {
-                compose_service: "api",
-                name: "beta-api-1",
-                exposed_ports: [3000],
-                status: "running",
-                is_cloudflared: false,
-              },
-            ],
-          },
-        });
-      }
       return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
   });
@@ -307,7 +292,6 @@ describe("Dockflare devices, projects, and service cards", () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
-      if (path === "/containers") return Promise.resolve({ projects: {} });
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
         return Promise.resolve({ status: "updated" });
       }
@@ -380,25 +364,10 @@ describe("Dockflare devices, projects, and service cards", () => {
     expect(within(apiCard).getByRole("button", { name: /Expose service/i })).toBeInTheDocument();
   });
 
-  test("saves hostname edits inline on a service card with sanitized hostname and ServicePicker target", async () => {
+  test("saves hostname edits inline on a service card with project-scoped ServicePicker targets", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
-      if (path === "/containers") {
-        return Promise.resolve({
-          projects: {
-            beta: [
-              {
-                compose_service: "api",
-                name: "beta-api-1",
-                exposed_ports: [3000],
-                status: "running",
-                is_cloudflared: false,
-              },
-            ],
-          },
-        });
-      }
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
         return Promise.resolve({ status: "updated" });
       }
@@ -412,7 +381,11 @@ describe("Dockflare devices, projects, and service cards", () => {
       target: { value: "https://app-stage.anywebalert.com" },
     });
     fireEvent.focus(within(webCard).getByDisplayValue("http://web:8080"));
-    fireEvent.click(await screen.findByRole("button", { name: /api\s+http:\/\/api:3000/ }));
+
+    // Only services belonging to "alpha" appear; unrelated project "beta" (api:3000) is excluded
+    expect(within(webCard).getByText("alpha services")).toBeInTheDocument();
+    expect(within(webCard).queryByText("http://api:3000")).not.toBeInTheDocument();
+    fireEvent.click(within(webCard).getByRole("button", { name: /worker\s+http:\/\/worker:9000/ }));
     fireEvent.click(within(webCard).getByRole("button", { name: "Save route" }));
 
     await waitFor(() => {
@@ -424,7 +397,7 @@ describe("Dockflare devices, projects, and service cards", () => {
             original: dashboard.tunnels[0]?.routes[0],
             replacement: {
               hostname: "app-stage.anywebalert.com",
-              service: "http://api:3000",
+              service: "http://worker:9000",
               path: null,
             },
           }),
@@ -433,11 +406,10 @@ describe("Dockflare devices, projects, and service cards", () => {
     });
   });
 
-  test("deletes a route and adds a new service route on a remote project page (including legacy /tunnels URL)", async () => {
+  test("deletes a route and adds a new service route on a remote project page without leaking local containers", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
-      if (path === "/containers") return Promise.resolve({ projects: {} });
       if (path === "/tunnels/tun-orphan/ingress" && options?.method === "PUT") {
         return Promise.resolve({ status: "updated" });
       }
@@ -465,10 +437,16 @@ describe("Dockflare devices, projects, and service cards", () => {
       );
     });
 
-    // Add a new service route card
+    // Add a new service route card — ServicePicker must NOT show local Mac projects (alpha/beta)
     fireEvent.click(screen.getByRole("button", { name: /Add Service Route/i }));
     const newCard = screen.getByRole("article", { name: "New service route" });
-    fireEvent.change(within(newCard).getByLabelText("Target"), {
+    const targetInput = within(newCard).getByLabelText("Target");
+    fireEvent.focus(targetInput);
+    expect(within(newCard).getByText("orphan-tunnel services")).toBeInTheDocument();
+    expect(within(newCard).queryByText("http://web:8080")).not.toBeInTheDocument();
+    expect(within(newCard).queryByText("http://api:3000")).not.toBeInTheDocument();
+
+    fireEvent.change(targetInput, {
       target: { value: "http://app:9000" },
     });
     fireEvent.change(within(newCard).getByLabelText("Hostname"), {
@@ -552,7 +530,6 @@ describe("Dockflare devices, projects, and service cards", () => {
           projects: frozenProjects,
         });
       }
-      if (path === "/containers") return Promise.resolve({ projects: {} });
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
         return Promise.reject(new ApiError(409, "DNS already exists for conflict.example.com"));
       }

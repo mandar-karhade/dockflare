@@ -18,6 +18,12 @@ export interface ProjectServiceItem {
   routes: ProjectServiceRoute[];
 }
 
+export interface ServiceOption {
+  value: string;
+  service: string;
+  status?: string;
+}
+
 export const parseServiceTarget = (
   serviceUrl: string,
 ): { host: string; port: number | null; protocol: string } => {
@@ -181,4 +187,37 @@ export const buildTunnelServices = (tunnel: TunnelInfo): ProjectServiceItem[] =>
   });
 
   return Array.from(grouped.values()).sort((a, b) => a.name.localeCompare(b.name));
+};
+
+export const buildProjectServiceOptions = (services: ProjectServiceItem[]): ServiceOption[] => {
+  const seen = new Map<string, ServiceOption>();
+
+  const addOption = (service: string, value: string, status?: string) => {
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.set(trimmed, { service, value: trimmed, status });
+  };
+
+  for (const item of services) {
+    if (item.source === "container") {
+      if (item.ports.length > 0) {
+        for (const port of item.ports) {
+          addOption(item.name, `http://${item.name}:${String(port)}`, item.status);
+        }
+      } else {
+        addOption(item.name, `http://${item.name}`, item.status);
+      }
+    } else {
+      addOption(item.name, item.defaultTarget, item.status);
+    }
+
+    for (const { route } of item.routes) {
+      addOption(item.name, route.service, item.status);
+    }
+  }
+
+  return Array.from(seen.values()).sort((a, b) => {
+    const svcCmp = a.service.localeCompare(b.service);
+    return svcCmp !== 0 ? svcCmp : a.value.localeCompare(b.value);
+  });
 };
