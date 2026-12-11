@@ -1,31 +1,58 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
   ArrowLeft,
-  Check,
   Download,
-  Pencil,
+  ExternalLink,
+  Info,
   Plus,
   RefreshCw,
   RotateCcw,
-  Trash2,
-  X,
 } from "lucide-react";
 import { formatErrorMessage } from "@/api/client";
-import { RouteCell } from "@/components/RouteCell";
+import { NewServiceRouteCard, ServiceCard } from "@/components/ServiceCard";
 import {
   CreateTunnelModal,
   DeleteTunnelModal,
   RecreateTunnelModal,
 } from "@/components/TunnelModals";
-import { ActionIcon, Btn, StatusDot, TunnelSummary } from "@/components/ui";
+import { ActionIcon, Btn, TunnelSummary } from "@/components/ui";
 import { useDashboardQuery, useTunnelMutations } from "@/hooks/useDashboardData";
-import { buildDraftRoutes, defaultTarget, toApiRoute } from "@/lib/routes";
-import type { DraftTunnel, EditableRoute, TunnelRoute } from "@/types/dockflare";
+import {
+  buildHostGroups,
+  findDeviceForProject,
+  findDeviceForTunnel,
+  findHostDockflareUrl,
+  findHostGroup,
+  type HostGroup,
+} from "@/lib/grouping";
+import { buildDraftRoutes, toApiRoute } from "@/lib/routes";
+import { buildLocalProjectServices, buildTunnelServices } from "@/lib/services";
+import type {
+  DashboardResponse,
+  DraftTunnel,
+  EditableRoute,
+  Project,
+  TunnelInfo,
+  TunnelRoute,
+} from "@/types/dockflare";
 
-export const ProjectDetailPage = () => {
-  const { projectName } = useParams({ from: "/projects/$projectName" });
-  const { data, isLoading, error } = useDashboardQuery();
+interface ResolvedProjectView {
+  data: DashboardResponse;
+  device: HostGroup | null;
+  localProject: Project | null;
+  remoteTunnel: TunnelInfo | null;
+  requestedId: string;
+}
+
+const ProjectDetailView = ({
+  data,
+  device,
+  localProject,
+  remoteTunnel,
+  requestedId,
+}: ResolvedProjectView) => {
+  const navigate = useNavigate();
   const {
     deleteMut,
     recreateMut,
@@ -39,8 +66,14 @@ export const ProjectDetailPage = () => {
   const [routeDrafts, setRouteDrafts] = useState<Record<string, EditableRoute>>({});
   const [editingRouteKey, setEditingRouteKey] = useState<string | null>(null);
   const [savingRouteKey, setSavingRouteKey] = useState<string | null>(null);
-  const [addingRoute, setAddingRoute] = useState(false);
-  const [newRoute, setNewRoute] = useState<EditableRoute>({
+  const [addingForServiceId, setAddingForServiceId] = useState<string | null>(null);
+  const [newServiceRoute, setNewServiceRoute] = useState<EditableRoute>({
+    hostname: "",
+    service: "",
+    path: "",
+  });
+  const [addingGlobalRoute, setAddingGlobalRoute] = useState(false);
+  const [newGlobalRoute, setNewGlobalRoute] = useState<EditableRoute>({
     hostname: "",
     service: "",
     path: "",
@@ -48,64 +81,46 @@ export const ProjectDetailPage = () => {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmRecreate, setConfirmRecreate] = useState(false);
 
-  const project = useMemo(
-    () => data?.projects.find((p) => p.project === projectName) ?? null,
-    [data, projectName],
-  );
-
   // Clear local optimistic draft tunnel once dashboard refetch returns the real tunnel.
   useEffect(() => {
-    if (!draftTunnel || !project?.tunnel) return;
-    if (project.tunnel.tunnel_id === draftTunnel.tunnel_id) {
+    if (!draftTunnel || !localProject?.tunnel) return;
+    if (localProject.tunnel.tunnel_id === draftTunnel.tunnel_id) {
       setDraftTunnel(null);
     }
-  }, [project, draftTunnel]);
+  }, [localProject, draftTunnel]);
 
-  const activeTunnel =
-    project?.tunnel ?? (draftTunnel?.project === projectName ? draftTunnel : null);
+  const activeTunnelSummary = localProject
+    ? (localProject.tunnel ??
+      (draftTunnel?.project === localProject.project ? draftTunnel : null))
+    : remoteTunnel;
 
   const fullTunnel = useMemo(() => {
-    if (!activeTunnel || !data) return null;
-    return data.tunnels.find((t) => t.tunnel_id === activeTunnel.tunnel_id) ?? null;
-  }, [activeTunnel, data]);
+    if (remoteTunnel) return remoteTunnel;
+    if (!activeTunnelSummary) return null;
+    return data.tunnels.find((t) => t.tunnel_id === activeTunnelSummary.tunnel_id) ?? null;
+  }, [remoteTunnel, activeTunnelSummary, data.tunnels]);
 
   const tunnelRoutes: TunnelRoute[] = useMemo(() => {
     if (fullTunnel) return fullTunnel.routes;
-    if (draftTunnel && activeTunnel?.tunnel_id === draftTunnel.tunnel_id) {
+    if (draftTunnel && activeTunnelSummary?.tunnel_id === draftTunnel.tunnel_id) {
       return draftTunnel.routes;
     }
     return [];
-  }, [fullTunnel, draftTunnel, activeTunnel]);
+  }, [fullTunnel, draftTunnel, activeTunnelSummary]);
 
-  const containers = useMemo(
-    () =>
-      project
-        ? project.containers
-            .filter((c) => !c.is_cloudflared)
-            .sort((a, b) => (a.service ?? a.name).localeCompare(b.service ?? b.name))
-        : [],
-    [project],
-  );
-
-  const containerRouteMatches = useMemo(() => {
-    const matchedIndices = new Set<number>();
-    const pairs = containers.map((c) => {
-      const target = c.target_service_url ?? defaultTarget(c);
-      const matchIndex = tunnelRoutes.findIndex(
-        (item, idx) =>
-          !matchedIndices.has(idx) &&
-          item.service === target &&
-          (!c.hostname || item.hostname === c.hostname),
+  const services = useMemo(() => {
+    if (localProject) {
+      return buildLocalProjectServices(
+        localProject,
+        tunnelRoutes,
+        activeTunnelSummary?.tunnel_id ?? null,
       );
-      if (matchIndex >= 0) matchedIndices.add(matchIndex);
-      const route = matchIndex >= 0 ? (tunnelRoutes[matchIndex] ?? null) : null;
-      return { container: c, target, route };
-    });
-    const extraRoutes = tunnelRoutes
-      .map((route, idx) => ({ route, idx }))
-      .filter(({ idx }) => !matchedIndices.has(idx));
-    return { pairs, extraRoutes };
-  }, [containers, tunnelRoutes]);
+    }
+    if (remoteTunnel) {
+      return buildTunnelServices(remoteTunnel);
+    }
+    return [];
+  }, [localProject, remoteTunnel, tunnelRoutes, activeTunnelSummary]);
 
   const getDraft = (key: string, initial: EditableRoute) => routeDrafts[key] ?? initial;
 
@@ -122,10 +137,11 @@ export const ProjectDetailPage = () => {
 
   const saveRoute = (
     routeKey: string,
-    tunnelId: string,
     original: TunnelRoute | null,
     draft: EditableRoute | null,
   ) => {
+    const tunnelId = activeTunnelSummary?.tunnel_id;
+    if (!tunnelId) return;
     const replacement = draft ? toApiRoute(draft) : null;
     setSavingRouteKey(routeKey);
     saveIngressMut.mutate(
@@ -136,9 +152,13 @@ export const ProjectDetailPage = () => {
             Object.fromEntries(Object.entries(current).filter(([k]) => k !== routeKey)),
           );
           setEditingRouteKey((current) => (current === routeKey ? null : current));
-          if (routeKey === "__new__") {
-            setAddingRoute(false);
-            setNewRoute({ hostname: "", service: "", path: "" });
+          if (routeKey === "__new_global__") {
+            setAddingGlobalRoute(false);
+            setNewGlobalRoute({ hostname: "", service: "", path: "" });
+          }
+          if (routeKey.startsWith("add:")) {
+            setAddingForServiceId(null);
+            setNewServiceRoute({ hostname: "", service: "", path: "" });
           }
         },
         onSettled: () => {
@@ -148,65 +168,95 @@ export const ProjectDetailPage = () => {
     );
   };
 
-  if (isLoading) return <p className="text-muted-foreground">Loading project...</p>;
-  if (error) {
-    return (
-      <div
-        role="alert"
-        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
-      >
-        Failed to load dashboard: {formatErrorMessage(error, "Unexpected error")}
-      </div>
-    );
-  }
-  if (!data) return null;
-
-  if (!project) {
+  if (!localProject && !remoteTunnel) {
     return (
       <div className="space-y-3">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          Back to Dashboard
-        </Link>
-        <div className="rounded-lg border p-6 text-sm text-muted-foreground">
-          Project <span className="font-mono font-semibold text-foreground">{projectName}</span> was
-          not found on this host.
+        {device ? (
+          <Link
+            to="/devices/$deviceId"
+            params={{ deviceId: device.slug }}
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Back to {device.ip} ({device.machineLabel})
+          </Link>
+        ) : (
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Back to Devices
+          </Link>
+        )}
+        <div className="rounded-xl border p-6 text-sm text-muted-foreground">
+          Project <span className="font-mono font-semibold text-foreground">{requestedId}</span> was
+          not found.
         </div>
       </div>
     );
   }
 
-  const hostIp = data.local_ip ?? "Local Host";
-  const hostId = data.local_host_id ?? data.local_arch ?? "local";
+  const projectTitle = localProject?.project ?? remoteTunnel?.name ?? requestedId;
+  const hostIp = device?.ip ?? remoteTunnel?.origin_ip ?? data.local_ip ?? "Local Host";
+  const hostMachine =
+    device?.machineLabel ??
+    ([remoteTunnel?.host_label, remoteTunnel?.arch].filter(Boolean).join(" · ") ||
+      data.local_host_id ||
+      data.local_arch ||
+      "local");
+  const isLocal = Boolean(localProject);
+  const hostDockflareUrl = device ? findHostDockflareUrl(device) : null;
+
+  const runningCount = isLocal
+    ? services.filter((s) => s.source === "container" && s.status === "running").length
+    : 0;
+  const exposedCount = services.filter((s) => s.routes.length > 0).length;
 
   return (
     <div className="space-y-4">
       {/* Breadcrumb */}
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Link to="/" className="inline-flex items-center gap-1 hover:text-foreground">
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          Dashboard
+          Devices
         </Link>
         <span>/</span>
-        <span className="font-mono">{hostIp}</span>
-        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{hostId}</span>
+        {device ? (
+          <Link
+            to="/devices/$deviceId"
+            params={{ deviceId: device.slug }}
+            className="inline-flex items-center gap-1.5 hover:text-foreground"
+          >
+            <span className="font-mono">{hostIp}</span>
+            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+              {hostMachine}
+            </span>
+          </Link>
+        ) : (
+          <>
+            <span className="font-mono">{hostIp}</span>
+            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+              {hostMachine}
+            </span>
+          </>
+        )}
         <span>/</span>
-        <span className="font-semibold text-foreground">{project.project}</span>
-      </div>
+        <span className="font-semibold text-foreground">{projectTitle}</span>
+      </nav>
 
       {/* Project & Tunnel Header Card */}
-      <div className="rounded-lg border bg-card p-4">
+      <div className="rounded-xl border bg-card p-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold">{project.project}</h2>
-              <span className="rounded bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary">
-                This Host
-              </span>
-              {project.networks.map((net) => (
+              <h1 className="text-base font-semibold text-foreground">{projectTitle}</h1>
+              {isLocal && (
+                <span className="rounded bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary">
+                  This Host
+                </span>
+              )}
+              {localProject?.networks.map((net) => (
                 <span
                   key={net}
                   className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
@@ -216,32 +266,40 @@ export const ProjectDetailPage = () => {
               ))}
             </div>
 
-            {activeTunnel ? (
-              <div className="flex flex-wrap items-center gap-4">
-                <TunnelSummary tunnel={activeTunnel} />
-                {fullTunnel?.sidecar && (
-                  <div className="text-xs text-muted-foreground">
-                    Sidecar:{" "}
-                    <span className="font-mono text-foreground">{fullTunnel.sidecar.name}</span> (
-                    {fullTunnel.sidecar.status})
-                  </div>
-                )}
+            {activeTunnelSummary ? (
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-4">
+                  <TunnelSummary
+                    tunnel={activeTunnelSummary}
+                    hideName={activeTunnelSummary.name === projectTitle}
+                  />
+                  {fullTunnel?.sidecar && (
+                    <div className="text-xs text-muted-foreground">
+                      Sidecar:{" "}
+                      <span className="font-mono text-foreground">{fullTunnel.sidecar.name}</span>{" "}
+                      ({fullTunnel.sidecar.status})
+                    </div>
+                  )}
+                </div>
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  ID: {activeTunnelSummary.tunnel_id}
+                </div>
               </div>
             ) : (
               <p className="text-xs text-muted-foreground">
-                No Cloudflare Tunnel attached to this Compose project yet.
+                No Cloudflare Tunnel attached to this Docker project yet.
               </p>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {activeTunnel ? (
+            {activeTunnelSummary ? (
               <>
                 <ActionIcon
                   label="Export tunnel configuration"
                   icon={Download}
                   onClick={() => {
-                    void handleExport(activeTunnel.tunnel_id);
+                    void handleExport(activeTunnelSummary.tunnel_id);
                   }}
                 />
                 <ActionIcon
@@ -254,7 +312,7 @@ export const ProjectDetailPage = () => {
                   busy={refreshTunnelMut.isPending}
                   disabled={refreshTunnelMut.isPending}
                   onClick={() => {
-                    refreshTunnelMut.mutate(activeTunnel.tunnel_id);
+                    refreshTunnelMut.mutate(activeTunnelSummary.tunnel_id);
                   }}
                 />
                 <ActionIcon
@@ -281,12 +339,36 @@ export const ProjectDetailPage = () => {
                   setShowCreate(true);
                 }}
               >
-                Create New
+                Create Tunnel
               </Btn>
             )}
           </div>
         </div>
       </div>
+
+      {/* Remote host visibility note */}
+      {!isLocal && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-3.5 py-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2">
+            <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Showing services routed through Cloudflare Tunnel. Unexposed Docker containers on this
+              remote device are only visible from Dockflare running on that host.
+            </span>
+          </div>
+          {hostDockflareUrl && (
+            <a
+              href={hostDockflareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+            >
+              Open host Dockflare
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          )}
+        </div>
+      )}
 
       {saveIngressMut.error && (
         <p role="alert" className="text-xs text-destructive">
@@ -294,276 +376,153 @@ export const ProjectDetailPage = () => {
         </p>
       )}
 
-      {/* Containers & Routes Table */}
-      <div className="rounded-lg border">
-        <div className="flex items-center justify-between border-b bg-muted/40 px-4 py-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Containers & Routes ({containers.length})
-          </h3>
-          {activeTunnel && !addingRoute && (
+      {/* Services Card Grid */}
+      <section aria-label="Services" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              Services{" "}
+              <span className="font-normal tabular-nums text-muted-foreground">
+                ({services.length})
+              </span>
+            </h2>
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {isLocal
+                ? `${String(runningCount)} running · ${String(exposedCount)} exposed`
+                : `${String(tunnelRoutes.length)} ${tunnelRoutes.length === 1 ? "route" : "routes"}`}
+            </span>
+          </div>
+
+          {activeTunnelSummary && !addingGlobalRoute && (
             <Btn
               variant="ghost"
               onClick={() => {
-                setAddingRoute(true);
+                setAddingForServiceId(null);
+                setAddingGlobalRoute(true);
               }}
             >
               <span className="inline-flex items-center gap-1">
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add Route
+                Add Service Route
               </span>
             </Btn>
           )}
         </div>
-        <div className="overflow-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b bg-muted text-left text-xs font-medium text-muted-foreground">
-                <th className="px-3 py-2 whitespace-nowrap">Container</th>
-                <th className="px-3 py-2 whitespace-nowrap">Service</th>
-                <th className="px-3 py-2 whitespace-nowrap">Ports</th>
-                <th className="px-3 py-2 whitespace-nowrap">Route</th>
-                <th className="px-3 py-2 whitespace-nowrap">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {containerRouteMatches.pairs.map(({ container: c, target, route }) => {
-                const initial: EditableRoute = {
-                  hostname: c.hostname ?? route?.hostname ?? "",
-                  service: route?.service ?? target,
-                  path: route?.path ?? "",
-                };
-                const draftKey = activeTunnel
-                  ? `${activeTunnel.tunnel_id}:${c.container_id}`
-                  : c.container_id;
-                const draft = getDraft(draftKey, initial);
-                const isEditing = editingRouteKey === draftKey;
-                const isSaving = savingRouteKey === draftKey;
 
-                return (
-                  <tr
-                    key={c.container_id}
-                    className={`hover:bg-muted/30 ${c.status !== "running" ? "opacity-50" : ""}`}
-                  >
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
-                        <StatusDot status={c.status} />
-                        <span className="font-mono text-xs">{c.name}</span>
-                      </div>
-                    </td>
-                    <td className="px-3 py-2 text-xs whitespace-nowrap">{c.service ?? "-"}</td>
-                    <td className="px-3 py-2 font-mono text-xs text-muted-foreground whitespace-nowrap">
-                      {c.ports.length > 0 ? c.ports.join(", ") : "-"}
-                    </td>
-                    <RouteCell
-                      route={draft}
-                      editing={isEditing}
-                      onChange={(patch) => {
-                        updateDraft(draftKey, initial, patch);
-                      }}
-                    />
-                    <td className="px-3 py-2 align-top whitespace-nowrap">
-                      {activeTunnel ? (
-                        <div className="flex items-center gap-0.5">
-                          {isEditing ? (
-                            <>
-                              <ActionIcon
-                                label={isSaving ? "Saving route" : "Save route"}
-                                icon={Check}
-                                busy={isSaving}
-                                disabled={
-                                  isSaving || !draft.hostname.trim() || !draft.service.trim()
-                                }
-                                onClick={() => {
-                                  saveRoute(draftKey, activeTunnel.tunnel_id, route, draft);
-                                }}
-                              />
-                              <ActionIcon
-                                label="Cancel edit"
-                                icon={X}
-                                disabled={isSaving}
-                                onClick={() => {
-                                  cancelEdit(draftKey);
-                                }}
-                              />
-                            </>
-                          ) : (
-                            <ActionIcon
-                              label="Edit route"
-                              icon={Pencil}
-                              onClick={() => {
-                                setEditingRouteKey(draftKey);
-                              }}
-                            />
-                          )}
-                          <ActionIcon
-                            label="Delete route"
-                            icon={Trash2}
-                            tone="danger"
-                            disabled={isSaving || !route}
-                            onClick={() => {
-                              saveRoute(draftKey, activeTunnel.tunnel_id, route, null);
-                            }}
-                          />
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">-</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+        {services.length === 0 && !addingGlobalRoute ? (
+          <div className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
+            <p>
+              {isLocal
+                ? "No containers found in this Docker project."
+                : "No services or ingress routes configured for this project yet."}
+            </p>
+            {activeTunnelSummary && (
+              <div className="mt-3">
+                <Btn
+                  variant="primary"
+                  onClick={() => {
+                    setAddingGlobalRoute(true);
+                  }}
+                >
+                  Add Service Route
+                </Btn>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {services.map((service) => (
+              <ServiceCard
+                key={service.id}
+                service={service}
+                hasTunnel={Boolean(activeTunnelSummary)}
+                editingRouteKey={editingRouteKey}
+                savingRouteKey={savingRouteKey}
+                addingForServiceId={addingForServiceId}
+                newServiceRoute={newServiceRoute}
+                getDraft={getDraft}
+                onUpdateDraft={updateDraft}
+                onStartEdit={(key) => {
+                  setAddingForServiceId(null);
+                  setAddingGlobalRoute(false);
+                  setEditingRouteKey(key);
+                }}
+                onCancelEdit={cancelEdit}
+                onSaveRoute={saveRoute}
+                onStartAddForService={(serviceId, defaultTargetUrl) => {
+                  setEditingRouteKey(null);
+                  setAddingGlobalRoute(false);
+                  setAddingForServiceId(serviceId);
+                  setNewServiceRoute({
+                    hostname: "",
+                    service: defaultTargetUrl,
+                    path: "",
+                  });
+                }}
+                onUpdateNewServiceRoute={(patch) => {
+                  setNewServiceRoute((current) => ({ ...current, ...patch }));
+                }}
+                onCancelAddForService={() => {
+                  setAddingForServiceId(null);
+                  setNewServiceRoute({ hostname: "", service: "", path: "" });
+                }}
+                onCreateTunnel={
+                  !activeTunnelSummary && isLocal
+                    ? () => {
+                        setShowCreate(true);
+                      }
+                    : undefined
+                }
+              />
+            ))}
 
-              {containerRouteMatches.extraRoutes.map(({ route, idx }) => {
-                const draftKey = `extra:${String(idx)}`;
-                const initial: EditableRoute = {
-                  hostname: route.hostname,
-                  service: route.service,
-                  path: route.path ?? "",
-                };
-                const draft = getDraft(draftKey, initial);
-                const isEditing = editingRouteKey === draftKey;
-                const isSaving = savingRouteKey === draftKey;
+            {addingGlobalRoute && activeTunnelSummary && (
+              <NewServiceRouteCard
+                route={newGlobalRoute}
+                isSaving={savingRouteKey === "__new_global__"}
+                onChange={(patch) => {
+                  setNewGlobalRoute((current) => ({ ...current, ...patch }));
+                }}
+                onSave={() => {
+                  saveRoute("__new_global__", null, newGlobalRoute);
+                }}
+                onCancel={() => {
+                  setAddingGlobalRoute(false);
+                  setNewGlobalRoute({ hostname: "", service: "", path: "" });
+                }}
+              />
+            )}
+          </div>
+        )}
+      </section>
 
-                return (
-                  <tr key={draftKey} className="bg-muted/10 hover:bg-muted/30">
-                    <td className="px-3 py-2 text-xs italic text-muted-foreground whitespace-nowrap">
-                      Additional route
-                    </td>
-                    <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">
-                      {route.service.replace("http://", "").replace("https://", "").split(":")[0]}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs text-muted-foreground whitespace-nowrap">
-                      {route.service.includes(":")
-                        ? route.service.split(":").pop()?.split("/")[0]
-                        : "-"}
-                    </td>
-                    <RouteCell
-                      route={draft}
-                      editing={isEditing}
-                      onChange={(patch) => {
-                        updateDraft(draftKey, initial, patch);
-                      }}
-                    />
-                    <td className="px-3 py-2 align-top whitespace-nowrap">
-                      {activeTunnel && (
-                        <div className="flex items-center gap-0.5">
-                          {isEditing ? (
-                            <>
-                              <ActionIcon
-                                label={isSaving ? "Saving route" : "Save route"}
-                                icon={Check}
-                                busy={isSaving}
-                                disabled={
-                                  isSaving || !draft.hostname.trim() || !draft.service.trim()
-                                }
-                                onClick={() => {
-                                  saveRoute(draftKey, activeTunnel.tunnel_id, route, draft);
-                                }}
-                              />
-                              <ActionIcon
-                                label="Cancel edit"
-                                icon={X}
-                                disabled={isSaving}
-                                onClick={() => {
-                                  cancelEdit(draftKey);
-                                }}
-                              />
-                            </>
-                          ) : (
-                            <ActionIcon
-                              label="Edit route"
-                              icon={Pencil}
-                              onClick={() => {
-                                setEditingRouteKey(draftKey);
-                              }}
-                            />
-                          )}
-                          <ActionIcon
-                            label="Delete route"
-                            icon={Trash2}
-                            tone="danger"
-                            disabled={isSaving}
-                            onClick={() => {
-                              saveRoute(draftKey, activeTunnel.tunnel_id, route, null);
-                            }}
-                          />
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+      {localProject && (
+        <CreateTunnelModal
+          open={showCreate}
+          onClose={() => {
+            setShowCreate(false);
+          }}
+          project={localProject.project}
+          onCreated={(created) => {
+            setDraftTunnel({
+              tunnel_id: created.tunnel_id,
+              name: created.name,
+              project: localProject.project,
+              status: "connected",
+              connections: 0,
+              machine: data.local_ip
+                ? `${data.local_ip} (${data.local_arch ?? "local"})`
+                : "local",
+              routes: buildDraftRoutes(localProject),
+            });
+          }}
+        />
+      )}
 
-              {addingRoute && activeTunnel && (
-                <tr className="bg-primary/5">
-                  <td className="px-3 py-2 text-xs font-medium text-primary whitespace-nowrap">
-                    New route
-                  </td>
-                  <td className="px-3 py-2 text-xs text-muted-foreground">-</td>
-                  <td className="px-3 py-2 text-xs text-muted-foreground">-</td>
-                  <RouteCell
-                    route={newRoute}
-                    editing={true}
-                    onChange={(patch) => {
-                      setNewRoute((current) => ({ ...current, ...patch }));
-                    }}
-                  />
-                  <td className="px-3 py-2 align-top whitespace-nowrap">
-                    <div className="flex items-center gap-0.5">
-                      <ActionIcon
-                        label={savingRouteKey === "__new__" ? "Saving route" : "Save route"}
-                        icon={Check}
-                        busy={savingRouteKey === "__new__"}
-                        disabled={
-                          savingRouteKey === "__new__" ||
-                          !newRoute.hostname.trim() ||
-                          !newRoute.service.trim()
-                        }
-                        onClick={() => {
-                          saveRoute("__new__", activeTunnel.tunnel_id, null, newRoute);
-                        }}
-                      />
-                      <ActionIcon
-                        label="Cancel new route"
-                        icon={X}
-                        disabled={savingRouteKey === "__new__"}
-                        onClick={() => {
-                          setAddingRoute(false);
-                          setNewRoute({ hostname: "", service: "", path: "" });
-                        }}
-                      />
-                    </div>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <CreateTunnelModal
-        open={showCreate}
-        onClose={() => {
-          setShowCreate(false);
-        }}
-        project={project.project}
-        onCreated={(created) => {
-          setDraftTunnel({
-            tunnel_id: created.tunnel_id,
-            name: created.name,
-            project: project.project,
-            status: "connected",
-            connections: 0,
-            machine: data.local_ip ? `${data.local_ip} (${data.local_arch ?? "local"})` : "local",
-            routes: buildDraftRoutes(project),
-          });
-        }}
-      />
-
-      {confirmDelete && activeTunnel && (
+      {confirmDelete && activeTunnelSummary && (
         <DeleteTunnelModal
-          tunnelId={activeTunnel.tunnel_id}
-          tunnelName={activeTunnel.name}
+          tunnelId={activeTunnelSummary.tunnel_id}
+          tunnelName={activeTunnelSummary.name}
           onClose={() => {
             setConfirmDelete(false);
           }}
@@ -572,6 +531,16 @@ export const ProjectDetailPage = () => {
               onSuccess: () => {
                 setConfirmDelete(false);
                 setDraftTunnel(null);
+                if (!isLocal) {
+                  if (device) {
+                    void navigate({
+                      to: "/devices/$deviceId",
+                      params: { deviceId: device.slug },
+                    });
+                  } else {
+                    void navigate({ to: "/" });
+                  }
+                }
               },
             });
           }}
@@ -580,10 +549,10 @@ export const ProjectDetailPage = () => {
         />
       )}
 
-      {confirmRecreate && activeTunnel && (
+      {confirmRecreate && activeTunnelSummary && (
         <RecreateTunnelModal
-          tunnelId={activeTunnel.tunnel_id}
-          tunnelName={activeTunnel.name}
+          tunnelId={activeTunnelSummary.tunnel_id}
+          tunnelName={activeTunnelSummary.name}
           onClose={() => {
             setConfirmRecreate(false);
           }}
@@ -591,6 +560,16 @@ export const ProjectDetailPage = () => {
             recreateMut.mutate(id, {
               onSuccess: () => {
                 setConfirmRecreate(false);
+                if (!isLocal) {
+                  if (device) {
+                    void navigate({
+                      to: "/devices/$deviceId",
+                      params: { deviceId: device.slug },
+                    });
+                  } else {
+                    void navigate({ to: "/" });
+                  }
+                }
               },
             });
           }}
@@ -599,5 +578,129 @@ export const ProjectDetailPage = () => {
         />
       )}
     </div>
+  );
+};
+
+export const ProjectDetailPage = () => {
+  const { deviceId, projectId } = useParams({ from: "/devices/$deviceId/projects/$projectId" });
+  const { data, isLoading, error } = useDashboardQuery();
+
+  const resolved = useMemo(() => {
+    if (!data) return null;
+    const groups = buildHostGroups(data);
+    const device = findHostGroup(groups, deviceId);
+    const localProject =
+      device?.projects.find((p) => p.project === projectId) ??
+      data.projects.find((p) => p.project === projectId) ??
+      null;
+    const remoteTunnel = localProject
+      ? null
+      : (device?.tunnels.find((t) => t.tunnel_id === projectId || t.name === projectId) ??
+        data.tunnels.find((t) => t.tunnel_id === projectId || t.name === projectId) ??
+        null);
+    const resolvedDevice =
+      device ??
+      (localProject ? findDeviceForProject(groups, localProject.project) : null) ??
+      (remoteTunnel ? findDeviceForTunnel(groups, remoteTunnel.tunnel_id) : null);
+
+    return { device: resolvedDevice, localProject, remoteTunnel };
+  }, [data, deviceId, projectId]);
+
+  if (isLoading) return <p className="text-muted-foreground">Loading project...</p>;
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+      >
+        Failed to load dashboard: {formatErrorMessage(error, "Unexpected error")}
+      </div>
+    );
+  }
+  if (!data || !resolved) return null;
+
+  return (
+    <ProjectDetailView
+      data={data}
+      device={resolved.device}
+      localProject={resolved.localProject}
+      remoteTunnel={resolved.remoteTunnel}
+      requestedId={projectId}
+    />
+  );
+};
+
+export const LegacyProjectPage = () => {
+  const { projectName } = useParams({ from: "/projects/$projectName" });
+  const { data, isLoading, error } = useDashboardQuery();
+
+  const resolved = useMemo(() => {
+    if (!data) return null;
+    const groups = buildHostGroups(data);
+    const localProject = data.projects.find((p) => p.project === projectName) ?? null;
+    const device = findDeviceForProject(groups, projectName);
+    return { device, localProject };
+  }, [data, projectName]);
+
+  if (isLoading) return <p className="text-muted-foreground">Loading project...</p>;
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+      >
+        Failed to load dashboard: {formatErrorMessage(error, "Unexpected error")}
+      </div>
+    );
+  }
+  if (!data || !resolved) return null;
+
+  return (
+    <ProjectDetailView
+      data={data}
+      device={resolved.device}
+      localProject={resolved.localProject}
+      remoteTunnel={null}
+      requestedId={projectName}
+    />
+  );
+};
+
+export const LegacyTunnelPage = () => {
+  const { tunnelId } = useParams({ from: "/tunnels/$tunnelId" });
+  const { data, isLoading, error } = useDashboardQuery();
+
+  const resolved = useMemo(() => {
+    if (!data) return null;
+    const groups = buildHostGroups(data);
+    const linkedProject = data.projects.find((p) => p.tunnel?.tunnel_id === tunnelId) ?? null;
+    const remoteTunnel = linkedProject
+      ? null
+      : (data.tunnels.find((t) => t.tunnel_id === tunnelId) ?? null);
+    const device = findDeviceForTunnel(groups, tunnelId);
+    return { device, localProject: linkedProject, remoteTunnel };
+  }, [data, tunnelId]);
+
+  if (isLoading) return <p className="text-muted-foreground">Loading project...</p>;
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+      >
+        Failed to load dashboard: {formatErrorMessage(error, "Unexpected error")}
+      </div>
+    );
+  }
+  if (!data || !resolved) return null;
+
+  return (
+    <ProjectDetailView
+      data={data}
+      device={resolved.device}
+      localProject={resolved.localProject}
+      remoteTunnel={resolved.remoteTunnel}
+      requestedId={tunnelId}
+    />
   );
 };

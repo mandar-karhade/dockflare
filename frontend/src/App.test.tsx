@@ -71,6 +71,20 @@ const dashboard: DashboardResponse = {
           tunnel_name: "alpha-tunnel",
           tunnel_id: "tun-alpha",
         },
+        {
+          container_id: "alpha-worker",
+          name: "alpha-worker-1",
+          service: "worker",
+          image: "python:3.12",
+          status: "running",
+          ports: [9000],
+          networks: ["alpha_default"],
+          is_cloudflared: false,
+          hostname: null,
+          target_service_url: null,
+          tunnel_name: null,
+          tunnel_id: null,
+        },
       ],
       tunnel: {
         tunnel_id: "tun-alpha",
@@ -173,7 +187,7 @@ const dashboard: DashboardResponse = {
   total_projects: 2,
 };
 
-describe("Dockflare IP-grouped overview and project pages", () => {
+describe("Dockflare devices, projects, and service cards", () => {
   afterEach(() => {
     cleanup();
     document.documentElement.classList.remove("dark");
@@ -191,7 +205,14 @@ describe("Dockflare IP-grouped overview and project pages", () => {
       if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/zones") {
         return Promise.resolve({
-          zones: [{ zone_id: "z-1234567890abcdef", zone_name: "example.com", status: "active", plan: "Free" }],
+          zones: [
+            {
+              zone_id: "z-1234567890abcdef",
+              zone_name: "example.com",
+              status: "active",
+              plan: "Free",
+            },
+          ],
           total: 1,
         });
       }
@@ -214,64 +235,114 @@ describe("Dockflare IP-grouped overview and project pages", () => {
     });
   });
 
-  test("groups projects and tunnels by IP + machine ID on overview and filters by IP and search", async () => {
+  test("renders separate device cards on overview, drills into a device page, then into a project with service cards", async () => {
     renderApp("/");
 
-    const localGroup = await screen.findByRole("region", { name: "98.40.139.139 MacBook · arm64" });
-    expect(within(localGroup).getByText("alpha")).toBeInTheDocument();
-    expect(within(localGroup).getByText("beta")).toBeInTheDocument();
-    expect(within(localGroup).getByText("This Host")).toBeInTheDocument();
+    const localDevice = await screen.findByRole("link", { name: "98.40.139.139 MacBook · arm64" });
+    expect(within(localDevice).getByText("This Host")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "98.40.139.139 171H · amd64" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Offline / Unknown IP No active connector" }),
+    ).toBeInTheDocument();
 
-    const lanGroup = screen.getByRole("region", { name: "98.40.139.139 171H · amd64" });
-    expect(within(lanGroup).getByText("171h-dockflare")).toBeInTheDocument();
-
-    const offlineGroup = screen.getByRole("region", {
-      name: "Offline / Unknown IP No active connector",
-    });
-    expect(within(offlineGroup).getByText("orphan-tunnel")).toBeInTheDocument();
-
-    // Filter to Offline
+    // Filter devices by IP / Offline
     fireEvent.click(screen.getByRole("button", { name: "Offline (1)" }));
-    expect(screen.queryByText("alpha")).not.toBeInTheDocument();
-    expect(screen.getByText("orphan-tunnel")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "98.40.139.139 MacBook · arm64" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Offline / Unknown IP No active connector" }),
+    ).toBeInTheDocument();
 
-    // Reset to All and search by hostname
-    fireEvent.click(screen.getByRole("button", { name: "All (4)" }));
-    fireEvent.change(screen.getByLabelText("Search projects, tunnels, hostnames, or IPs"), {
+    // Reset to All and search by hostname -> shows matching device with direct project jump link
+    fireEvent.click(screen.getByRole("button", { name: "All (3)" }));
+    fireEvent.change(screen.getByLabelText("Search devices, projects, hostnames, or IPs"), {
       target: { value: "171h.example.com" },
     });
-    expect(screen.getByText("171h-dockflare")).toBeInTheDocument();
-    expect(screen.queryByText("alpha")).not.toBeInTheDocument();
-  });
+    expect(screen.getByRole("link", { name: "171h-dockflare" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("article", { name: "98.40.139.139 MacBook · arm64" }),
+    ).not.toBeInTheDocument();
 
-  test("navigates to project detail page with full tunnel and route actions and tooltips", async () => {
-    renderApp("/");
+    // Clear search and drill into This Host device page
+    fireEvent.change(screen.getByLabelText("Search devices, projects, hostnames, or IPs"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("link", { name: "98.40.139.139 MacBook · arm64" }));
 
-    fireEvent.click(await screen.findByRole("link", { name: /alpha/i }));
+    // Device page lists ONLY this device's projects
+    expect(await screen.findByRole("link", { name: /alpha/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /beta/i })).toBeInTheDocument();
+    expect(screen.queryByText("171h-dockflare")).not.toBeInTheDocument();
 
-    expect(await screen.findByText("alpha-web-1")).toBeInTheDocument();
-    expect(screen.getByText("alpha-tunnel")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Edit route" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Delete route" })).toBeInTheDocument();
+    // Drill into project "alpha" -> shows each service as its own card with actions
+    fireEvent.click(screen.getByRole("link", { name: /alpha/i }));
+
+    const webCard = await screen.findByRole("article", { name: "Service web" });
+    const workerCard = screen.getByRole("article", { name: "Service worker" });
+    expect(within(webCard).getByText("alpha-web-1")).toBeInTheDocument();
+    expect(within(webCard).getByText("alpha.example.com")).toBeInTheDocument();
+    expect(within(webCard).getByRole("button", { name: "Edit route" })).toBeInTheDocument();
+    expect(within(webCard).getByRole("button", { name: "Delete route" })).toBeInTheDocument();
+    expect(within(workerCard).getByText("alpha-worker-1")).toBeInTheDocument();
+    expect(within(workerCard).getByRole("button", { name: /Expose service/i })).toBeInTheDocument();
+
+    // Tunnel-level controls + tooltip + recreate modal
     expect(screen.getByRole("button", { name: "Export tunnel configuration" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh tunnel status" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Recreate tunnel" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete Tunnel" })).toBeInTheDocument();
 
-    // Tooltip hover + Escape dismissal
     const recreateBtn = screen.getByRole("button", { name: "Recreate tunnel" });
     fireEvent.mouseEnter(recreateBtn);
     expect(screen.getByRole("tooltip")).toHaveTextContent("Recreate tunnel");
     fireEvent.keyDown(recreateBtn, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
-    // Recreate confirmation opens without triggering POST yet
     fireEvent.click(recreateBtn);
     expect(screen.getByRole("heading", { name: "Recreate Tunnel" })).toBeInTheDocument();
     expect(mockApiFetch.mock.calls.some(([path]) => path.endsWith("/recreate"))).toBe(false);
   });
 
-  test("project-scoped create asks only for a name and seeds route targets on project page", async () => {
+  test("exposes an unexposed service directly from its service card", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
+      if (path === "/containers") return Promise.resolve({ projects: {} });
+      if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
+        return Promise.resolve({ status: "updated" });
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
+    renderApp("/devices/98.40.139.139--MacBook/projects/alpha");
+
+    const workerCard = await screen.findByRole("article", { name: "Service worker" });
+    fireEvent.click(within(workerCard).getByRole("button", { name: /Expose service/i }));
+    expect(within(workerCard).getByDisplayValue("http://worker:9000")).toBeInTheDocument();
+
+    fireEvent.change(within(workerCard).getByLabelText("Hostname"), {
+      target: { value: "worker.example.com" },
+    });
+    fireEvent.click(within(workerCard).getByRole("button", { name: "Save route" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/tunnels/tun-alpha/ingress",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({
+            original: null,
+            replacement: {
+              hostname: "worker.example.com",
+              service: "http://worker:9000",
+              path: null,
+            },
+          }),
+        }),
+      );
+    });
+  });
+
+  test("project-scoped create asks only for a name and exposes default targets on service cards", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
@@ -280,9 +351,11 @@ describe("Dockflare IP-grouped overview and project pages", () => {
       }
       return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
-    renderApp("/projects/beta");
+    renderApp("/devices/98.40.139.139--MacBook/projects/beta");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Create New" }));
+    const [createButton] = await screen.findAllByRole("button", { name: "Create Tunnel" });
+    if (!createButton) throw new Error("Expected Create Tunnel button");
+    fireEvent.click(createButton);
 
     expect(screen.getByText("Create New Tunnel")).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toBeInTheDocument();
@@ -302,10 +375,12 @@ describe("Dockflare IP-grouped overview and project pages", () => {
       );
     });
     await screen.findByText("beta-tunnel");
-    expect(screen.getByText("http://api:3000")).toBeInTheDocument();
+    const apiCard = screen.getByRole("article", { name: "Service api" });
+    expect(within(apiCard).getByText("http://api:3000")).toBeInTheDocument();
+    expect(within(apiCard).getByRole("button", { name: /Expose service/i })).toBeInTheDocument();
   });
 
-  test("saves hostname edits inline with sanitized hostname and ServicePicker target", async () => {
+  test("saves hostname edits inline on a service card with sanitized hostname and ServicePicker target", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
@@ -331,14 +406,14 @@ describe("Dockflare IP-grouped overview and project pages", () => {
     });
     renderApp("/projects/alpha");
 
-    const row = (await screen.findByText("alpha-web-1")).closest("tr") as HTMLTableRowElement;
-    fireEvent.click(within(row).getByRole("button", { name: "Edit route" }));
-    fireEvent.change(within(row).getByDisplayValue("alpha.example.com"), {
+    const webCard = await screen.findByRole("article", { name: "Service web" });
+    fireEvent.click(within(webCard).getByRole("button", { name: "Edit route" }));
+    fireEvent.change(within(webCard).getByDisplayValue("alpha.example.com"), {
       target: { value: "https://app-stage.anywebalert.com" },
     });
-    fireEvent.focus(within(row).getByDisplayValue("http://web:8080"));
+    fireEvent.focus(within(webCard).getByDisplayValue("http://web:8080"));
     fireEvent.click(await screen.findByRole("button", { name: /api\s+http:\/\/api:3000/ }));
-    fireEvent.click(within(row).getByRole("button", { name: "Save route" }));
+    fireEvent.click(within(webCard).getByRole("button", { name: "Save route" }));
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
@@ -358,7 +433,7 @@ describe("Dockflare IP-grouped overview and project pages", () => {
     });
   });
 
-  test("deletes a route inline and supports adding a new route on a remote tunnel page", async () => {
+  test("deletes a route and adds a new service route on a remote project page (including legacy /tunnels URL)", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
@@ -371,14 +446,15 @@ describe("Dockflare IP-grouped overview and project pages", () => {
     renderApp("/tunnels/tun-orphan");
 
     expect(await screen.findByRole("heading", { name: "orphan-tunnel" })).toBeInTheDocument();
-    // Remote tunnel page exposes full tunnel-level actions too
+    const ghostCard = screen.getByRole("article", { name: "Service ghost" });
+    expect(within(ghostCard).getByText("orphan.example.com")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export tunnel configuration" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh tunnel status" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Recreate tunnel" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete Tunnel" })).toBeInTheDocument();
 
     // Delete existing route
-    fireEvent.click(screen.getByRole("button", { name: "Delete route" }));
+    fireEvent.click(within(ghostCard).getByRole("button", { name: "Delete route" }));
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
         "/tunnels/tun-orphan/ingress",
@@ -389,11 +465,16 @@ describe("Dockflare IP-grouped overview and project pages", () => {
       );
     });
 
-    // Add a new route
-    fireEvent.click(screen.getByRole("button", { name: "Add Route" }));
-    fireEvent.change(screen.getByLabelText("Target"), { target: { value: "http://app:9000" } });
-    fireEvent.change(screen.getByLabelText("Hostname"), { target: { value: "new.example.com" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save route" }));
+    // Add a new service route card
+    fireEvent.click(screen.getByRole("button", { name: /Add Service Route/i }));
+    const newCard = screen.getByRole("article", { name: "New service route" });
+    fireEvent.change(within(newCard).getByLabelText("Target"), {
+      target: { value: "http://app:9000" },
+    });
+    fireEvent.change(within(newCard).getByLabelText("Hostname"), {
+      target: { value: "new.example.com" },
+    });
+    fireEvent.click(within(newCard).getByRole("button", { name: "Save route" }));
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
@@ -418,7 +499,7 @@ describe("Dockflare IP-grouped overview and project pages", () => {
       }
       return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
-    renderApp("/projects/alpha");
+    renderApp("/devices/98.40.139.139--MacBook/projects/alpha");
 
     fireEvent.click(await screen.findByRole("button", { name: "Refresh tunnel status" }));
 
@@ -456,7 +537,9 @@ describe("Dockflare IP-grouped overview and project pages", () => {
     renderApp("/");
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Failed to load dashboard: Authentication required (HTTP 401)");
+    expect(alert).toHaveTextContent(
+      "Failed to load dashboard: Authentication required (HTTP 401)",
+    );
   });
 
   test("surfaces route save errors via alert and toast without mutating cached projects", async () => {
@@ -476,14 +559,14 @@ describe("Dockflare IP-grouped overview and project pages", () => {
       return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
 
-    renderApp("/projects/alpha");
+    renderApp("/devices/98.40.139.139--MacBook/projects/alpha");
 
-    const row = (await screen.findByText("alpha-web-1")).closest("tr") as HTMLTableRowElement;
-    fireEvent.click(within(row).getByRole("button", { name: "Edit route" }));
-    fireEvent.change(within(row).getByDisplayValue("alpha.example.com"), {
+    const webCard = await screen.findByRole("article", { name: "Service web" });
+    fireEvent.click(within(webCard).getByRole("button", { name: "Edit route" }));
+    fireEvent.change(within(webCard).getByDisplayValue("alpha.example.com"), {
       target: { value: "conflict.example.com" },
     });
-    fireEvent.click(within(row).getByRole("button", { name: "Save route" }));
+    fireEvent.click(within(webCard).getByRole("button", { name: "Save route" }));
 
     const alerts = await screen.findAllByRole("alert");
     expect(

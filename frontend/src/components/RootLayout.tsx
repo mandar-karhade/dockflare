@@ -41,7 +41,7 @@ export const RootLayout = () => {
                 to="/"
                 className={`rounded px-3 py-1 text-sm font-medium ${!isZones ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
               >
-                Dashboard
+                Devices
               </Link>
               <Link
                 to="/zones"
