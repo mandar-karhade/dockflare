@@ -12,6 +12,7 @@ dependencies = [
     "docker>=7.1",
     "tenacity>=9",
     "structlog>=24",
+    "websockets>=13",
 ]
 
 [project.optional-dependencies]
