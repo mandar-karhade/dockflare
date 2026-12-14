@@ -167,20 +167,62 @@ Updating Dockflare or restarting an existing container does **not** change that 
 
 **Backup/migration:** "Export" downloads a JSON config. "Import" creates a new tunnel from that config. Use this to move tunnels between servers.
 
+## Single Hub + Outbound Host Agents (Multi-Server Mode)
+
+Instead of deploying the full Dockflare stack (Nginx, React UI, FastAPI, and `CF_TOKEN`) on every server, run **one central Dockflare Hub** and a lightweight outbound-only agent on every other Docker host.
+
+- **Zero `CF_TOKEN` on worker servers:** Only the single Hub talks to Cloudflare.
+- **Zero open ports / zero VPN needed:** Agents open an outbound `wss://<hub>/ws/agent` WebSocket (works behind home NAT and Cloudflare Tunnel with 25s heartbeats and automatic reconnect).
+- **Zero app secret leakage:** Agents strip container `Config.Env` and `Config.Cmd` locally before pushing inventory to the Hub.
+- **Strict sidecar allowlist:** Agents only accept `sync_inventory`, `spawn_cloudflared` (official `cloudflare/cloudflared:*` images + `cftunnel-*` names only), and `remove_sidecar` (managed `cloudflared` containers only — never app/database containers).
+
+### 1. Enable Agent Connections on the Hub
+
+Add per-host pinned tokens to the Hub's `.env` (recommended so one host cannot impersonate another) and restart the Hub backend:
+
+```bash
+DOCKFLARE_AGENT_TOKENS=161H=<random-secret-1>,171H=<random-secret-2>,070R=<random-secret-3>,053R=<random-secret-4>
+```
+
+*(Alternatively, set a single `DOCKFLARE_AGENT_TOKEN=<secret>` for quick homelab setup. If neither is set, `/ws/agent` fails closed.)*
+
+### 2. Deploy the Tiny Agent on Each Worker Server
+
+Copy `.env.agent.example` to `.env.agent` on the worker host:
+
+```bash
+DOCKFLARE_HUB_URL=https://your-hub-dockflare.example.com
+DOCKFLARE_AGENT_TOKEN=<random-secret-for-this-host>
+DOCKFLARE_HOST_ID=161H
+```
+
+Start the 2-container agent stack (`socket-proxy` + `agent`):
+
+```bash
+docker compose -f docker/compose.agent.yml --env-file .env.agent up -d
+```
+
+Within a second, the server appears on the Hub's **Devices** page with an **Agent connected** badge, displaying all Docker Compose projects and unexposed services as cards. Creating, recreating, or deleting tunnels on that device automatically manages its `cloudflared` sidecar remotely.
+
+### 3. Migrating Off Duplicate Full Dockflare Installs
+
+1. Pick one host to be your **central Hub** and deploy `dev`/`main` with `DOCKFLARE_AGENT_TOKENS` configured.
+2. On each other server (`161H`, `171H`, `181H`, `070R`, `053R`, `146R`), deploy `docker/compose.agent.yml` with its `.env.agent` and verify the host shows **Agent connected** on the Hub UI with all of its Compose projects and services.
+3. Stop and remove the old full Dockflare stack on that worker server (`docker compose -f docker/compose.yml --profile https down`), remove its `CF_TOKEN` from that host's `.env`, and delete its retired per-host `*-dockflare` Cloudflare tunnel from the Hub UI.
+
 ## Architecture
 
 ```
-Browser  -->  Vite (dev) / Static (prod)  -->  FastAPI Backend
-                                                   |
-                                    +--------------+--------------+
-                                    |              |              |
-                              Docker API    Cloudflare API    SQLite DB
-                              (containers)  (tunnels/DNS)    (state)
+Browser  -->  Nginx / Vite  -->  FastAPI Hub Backend
+                                    |          |           |
+                              Local Docker  /ws/agent  Cloudflare API
+                              (optional)   (outbound    (tunnels/DNS/
+                                            agents)        zones)
 ```
 
-- **Backend:** Python 3.12, FastAPI, SQLModel, httpx, docker-py
-- **Frontend:** React 18, TypeScript, TanStack Query, Tailwind CSS, Vite
-- **Database:** SQLite (WAL mode) for tunnel state, audit logs, and caching
+- **Backend:** Python 3.12, FastAPI, Pydantic v2, httpx, docker-py, websockets (stateless — Cloudflare API & Docker daemons are live truth)
+- **Frontend:** React 18, TypeScript, TanStack Router, TanStack Query, Tailwind CSS, Vite
+- **Agent:** Standalone Python outbound WebSocket client (`python -m app.agent`, `docker/Dockerfile.agent`)
 
 ## Docker Compose Standard
 
