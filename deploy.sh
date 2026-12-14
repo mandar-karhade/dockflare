@@ -336,11 +336,21 @@ settings = Settings()
 with httpx.Client(timeout=10) as client:
     for attempt in range(30):
         try:
+            client.cookies.clear()
             base = "https://" + hostname
-            assert client.get(base).status_code == 401
+            assert client.get(base).status_code == 200
+            assert client.get(base + "/api/v1/agents").status_code == 401
+            assert client.get(base + "/api/v1/auth/session").json()["authenticated"] is False
             auth = (settings.basic_auth_user, settings.basic_auth_password)
-            assert client.get(base, auth=auth).status_code == 200
-            assert client.get(base + "/api/v1/health", auth=auth).json() == {"status": "ok"}
+            assert client.get(base + "/api/v1/agents", auth=auth).status_code == 200
+            assert client.get(base + "/api/v1/health").json() == {"status": "ok"}
+            login = client.post(
+                base + "/api/v1/auth/login",
+                json={"username": settings.basic_auth_user, "password": settings.basic_auth_password},
+            )
+            assert login.status_code == 200 and login.json()["authenticated"] is True
+            assert client.get(base + "/api/v1/agents").status_code == 200
+            assert client.post(base + "/api/v1/auth/logout").status_code == 200
             redirect = client.get("http://" + hostname)
             assert redirect.status_code in (301, 302, 307, 308)
             assert redirect.headers["location"].startswith(base)

@@ -201,6 +201,9 @@ describe("Dockflare devices, projects, and service cards", () => {
     document.documentElement.classList.remove("dark");
     document.documentElement.style.colorScheme = "";
     mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/zones") {
@@ -290,6 +293,9 @@ describe("Dockflare devices, projects, and service cards", () => {
 
   test("exposes an unexposed service directly from its service card", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
@@ -328,6 +334,9 @@ describe("Dockflare devices, projects, and service cards", () => {
 
   test("project-scoped create asks only for a name and exposes default targets on service cards", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels" && options?.method === "POST") {
@@ -370,6 +379,9 @@ describe("Dockflare devices, projects, and service cards", () => {
 
   test("saves hostname edits inline on a service card with project-scoped ServicePicker targets", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
@@ -412,6 +424,9 @@ describe("Dockflare devices, projects, and service cards", () => {
 
   test("deletes a route and adds a new service route on a remote project page without leaking local containers", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-orphan/ingress" && options?.method === "PUT") {
@@ -474,6 +489,9 @@ describe("Dockflare devices, projects, and service cards", () => {
 
   test("refresh action refreshes only the selected tunnel", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-alpha/refresh" && options?.method === "POST") {
@@ -509,6 +527,9 @@ describe("Dockflare devices, projects, and service cards", () => {
 
   test("displays detailed API error message when dashboard fails to load", async () => {
     mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") {
         return Promise.reject(new ApiError(401, "Authentication required"));
@@ -527,6 +548,9 @@ describe("Dockflare devices, projects, and service cards", () => {
   test("surfaces route save errors via alert and toast without mutating cached projects", async () => {
     const frozenProjects = Object.freeze([dashboard.projects[1], dashboard.projects[0]]);
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") {
         return Promise.resolve({
@@ -624,6 +648,9 @@ describe("Dockflare devices, projects, and service cards", () => {
     };
 
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
       if (path === "/dashboard") return Promise.resolve(multiHostDashboard);
       if (path === "/tunnels" && options?.method === "POST") {
@@ -675,5 +702,62 @@ describe("Dockflare devices, projects, and service cards", () => {
         }),
       );
     });
+  });
+
+  test("renders dedicated login landing page when unauthenticated, signs in, and signs out", async () => {
+    let signedIn = false;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve(
+          signedIn
+            ? { authenticated: true, username: "admin", auth_method: "session" }
+            : { authenticated: false, username: null, auth_method: null },
+        );
+      }
+      if (path === "/auth/login" && options?.method === "POST") {
+        const raw = typeof options.body === "string" ? options.body : "{}";
+        const body = JSON.parse(raw) as { username: string; password: string };
+        if (body.username === "admin" && body.password === "secret") {
+          signedIn = true;
+          return Promise.resolve({
+            authenticated: true,
+            username: "admin",
+            auth_method: "session",
+          });
+        }
+        return Promise.reject(new ApiError(401, "Invalid username or password"));
+      }
+      if (path === "/auth/logout" && options?.method === "POST") {
+        signedIn = false;
+        return Promise.resolve({ authenticated: false, username: null, auth_method: null });
+      }
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
+
+    renderApp("/");
+
+    expect(await screen.findByRole("heading", { name: "Sign in to Dockflare" })).toBeInTheDocument();
+    expect(mockApiFetch.mock.calls.some(([p]) => p === "/dashboard")).toBe(false);
+
+    // Invalid login shows inline error
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "admin" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid username or password (HTTP 401)",
+    );
+
+    // Valid login unlocks dashboard
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(
+      await screen.findByRole("link", { name: "98.40.139.139 MacBook · arm64" }),
+    ).toBeInTheDocument();
+
+    // Sign out returns cleanly to login page
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("heading", { name: "Sign in to Dockflare" })).toBeInTheDocument();
   });
 });

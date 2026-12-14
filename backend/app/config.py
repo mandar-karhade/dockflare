@@ -32,6 +32,16 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("TM_BASIC_AUTH_PASSWORD", "DOCKFLARE_BASIC_AUTH_PASSWORD"),
     )
+    session_secret: str = Field(
+        default="",
+        validation_alias=AliasChoices("TM_SESSION_SECRET", "DOCKFLARE_SESSION_SECRET"),
+    )
+    session_ttl_seconds: int = Field(
+        default=604800,
+        ge=300,
+        le=2592000,
+        validation_alias=AliasChoices("TM_SESSION_TTL_SECONDS", "DOCKFLARE_SESSION_TTL_SECONDS"),
+    )
 
     # Hub-Agent authentication (fail-closed when both are unset)
     public_hostname: str = Field(
