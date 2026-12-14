@@ -1,11 +1,16 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Search, Server, WifiOff } from "lucide-react";
+import { ChevronRight, Plus, Search, Server, WifiOff } from "lucide-react";
 import { formatErrorMessage } from "@/api/client";
-import { CreateTunnelModal, ImportTunnelModal } from "@/components/TunnelModals";
+import {
+  AddDeviceModal,
+  CreateTunnelModal,
+  ImportTunnelModal,
+} from "@/components/TunnelModals";
 import { Btn, StatusDot } from "@/components/ui";
 import { useDashboardQuery, useTunnelMutations } from "@/hooks/useDashboardData";
 import {
+  buildAvailableHostOptions,
   buildHostGroups,
   buildIpFilterOptions,
   getDeviceStats,
@@ -25,6 +30,31 @@ interface MatchedDevice {
   matchedStandaloneCount: number;
 }
 
+const DeviceOriginBadge = ({ group }: { group: HostGroup }) => {
+  if (group.isLocalHost) {
+    return (
+      <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+        This Host
+      </span>
+    );
+  }
+  if (group.hasAgent) {
+    return (
+      <span className="rounded bg-green-500/15 px-1.5 py-0.5 text-[11px] font-medium text-green-700 dark:text-green-400">
+        Agent connected
+      </span>
+    );
+  }
+  if (!group.isOffline) {
+    return (
+      <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+        Cloudflare only
+      </span>
+    );
+  }
+  return null;
+};
+
 const DeviceCard = ({
   match,
   tunnelById,
@@ -40,108 +70,9 @@ const DeviceCard = ({
 
   const statusTone = group.isOffline
     ? "disconnected"
-    : stats.connectedCount > 0 || stats.runningContainers > 0
+    : group.hasAgent || stats.connectedCount > 0 || stats.runningContainers > 0
       ? "connected"
       : "exited";
-
-  const body = (
-    <>
-      <div className="space-y-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusDot status={statusTone} />
-              <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="truncate font-mono text-sm font-semibold text-foreground group-hover:text-primary">
-                {group.ip}
-              </span>
-              {group.isLocalHost && (
-                <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
-                  This Host
-                </span>
-              )}
-            </div>
-            <div className="font-mono text-xs text-muted-foreground">{group.machineLabel}</div>
-          </div>
-          <ChevronRight
-            className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
-            aria-hidden="true"
-          />
-        </div>
-
-        {/* Metrics row */}
-        <div className="grid grid-cols-3 gap-2 rounded-lg border bg-muted/25 px-3 py-2 text-xs">
-          <div>
-            <div className="text-[11px] text-muted-foreground">
-              {group.isOffline ? "Tunnels" : "Projects"}
-            </div>
-            <div className="font-semibold tabular-nums text-foreground">{stats.projectCount}</div>
-          </div>
-          <div>
-            <div className="text-[11px] text-muted-foreground">Connected</div>
-            <div className="font-semibold tabular-nums text-foreground">{stats.connectedCount}</div>
-          </div>
-          <div>
-            <div className="text-[11px] text-muted-foreground">Routes</div>
-            <div className="font-semibold tabular-nums text-foreground">{stats.routeCount}</div>
-          </div>
-        </div>
-
-        {group.isLocalHost && stats.totalContainers > 0 && (
-          <div className="text-xs tabular-nums text-muted-foreground">
-            {stats.runningContainers}/{stats.totalContainers} local containers running
-          </div>
-        )}
-      </div>
-
-      {/* Project preview chips or direct search-hit links */}
-      {hasSearch && (matchedProjects.length > 0 || matchedTunnels.length > 0) ? (
-        <div className="mt-3 space-y-1.5 border-t pt-3">
-          <div className="text-[11px] font-medium text-muted-foreground">Matching projects</div>
-          <div className="flex flex-wrap gap-1.5">
-            {matchedProjects.slice(0, 4).map((project) => (
-              <Link
-                key={project.project}
-                to="/devices/$deviceId/projects/$projectId"
-                params={{ deviceId: group.slug, projectId: project.project }}
-                className="rounded border bg-background px-2 py-0.5 font-mono text-[11px] text-primary hover:border-primary/50 hover:bg-muted/40"
-              >
-                {project.project}
-              </Link>
-            ))}
-            {matchedTunnels.slice(0, 4).map((tunnel) => (
-              <Link
-                key={tunnel.tunnel_id}
-                to="/devices/$deviceId/projects/$projectId"
-                params={{ deviceId: group.slug, projectId: tunnel.tunnel_id }}
-                className="rounded border bg-background px-2 py-0.5 font-mono text-[11px] text-primary hover:border-primary/50 hover:bg-muted/40"
-              >
-                {tunnel.name}
-              </Link>
-            ))}
-          </div>
-        </div>
-      ) : (
-        stats.previewNames.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-1 border-t pt-3">
-            {stats.previewNames.slice(0, 4).map((name) => (
-              <span
-                key={name}
-                className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/80"
-              >
-                {name}
-              </span>
-            ))}
-            {stats.previewNames.length > 4 && (
-              <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
-                +{String(stats.previewNames.length - 4)} more
-              </span>
-            )}
-          </div>
-        )
-      )}
-    </>
-  );
 
   if (hasSearch) {
     return (
@@ -149,11 +80,7 @@ const DeviceCard = ({
         aria-label={`${group.ip} ${group.machineLabel}`}
         className="flex flex-col justify-between rounded-xl border bg-card p-4 transition-colors hover:border-primary/40"
       >
-        <Link
-          to="/devices/$deviceId"
-          params={{ deviceId: group.slug }}
-          className="group block"
-        >
+        <Link to="/devices/$deviceId" params={{ deviceId: group.slug }} className="group block">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -162,11 +89,7 @@ const DeviceCard = ({
                 <span className="truncate font-mono text-sm font-semibold text-foreground group-hover:text-primary">
                   {group.ip}
                 </span>
-                {group.isLocalHost && (
-                  <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary">
-                    This Host
-                  </span>
-                )}
+                <DeviceOriginBadge group={group} />
               </div>
               <div className="font-mono text-xs text-muted-foreground">{group.machineLabel}</div>
             </div>
@@ -232,7 +155,66 @@ const DeviceCard = ({
       aria-label={`${group.ip} ${group.machineLabel}`}
       className="group flex flex-col justify-between rounded-xl border bg-card p-4 transition-colors hover:border-primary/50 hover:bg-muted/25"
     >
-      {body}
+      <div className="space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusDot status={statusTone} />
+              <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="truncate font-mono text-sm font-semibold text-foreground group-hover:text-primary">
+                {group.ip}
+              </span>
+              <DeviceOriginBadge group={group} />
+            </div>
+            <div className="font-mono text-xs text-muted-foreground">{group.machineLabel}</div>
+          </div>
+          <ChevronRight
+            className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 rounded-lg border bg-muted/25 px-3 py-2 text-xs">
+          <div>
+            <div className="text-[11px] text-muted-foreground">
+              {group.isOffline ? "Tunnels" : "Projects"}
+            </div>
+            <div className="font-semibold tabular-nums text-foreground">{stats.projectCount}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-muted-foreground">Connected</div>
+            <div className="font-semibold tabular-nums text-foreground">{stats.connectedCount}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-muted-foreground">Routes</div>
+            <div className="font-semibold tabular-nums text-foreground">{stats.routeCount}</div>
+          </div>
+        </div>
+
+        {group.hasDockerInventory && stats.totalContainers > 0 && (
+          <div className="text-xs tabular-nums text-muted-foreground">
+            {stats.runningContainers}/{stats.totalContainers} containers running
+          </div>
+        )}
+      </div>
+
+      {stats.previewNames.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1 border-t pt-3">
+          {stats.previewNames.slice(0, 4).map((name) => (
+            <span
+              key={name}
+              className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/80"
+            >
+              {name}
+            </span>
+          ))}
+          {stats.previewNames.length > 4 && (
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+              +{String(stats.previewNames.length - 4)} more
+            </span>
+          )}
+        </div>
+      )}
     </Link>
   );
 };
@@ -245,6 +227,7 @@ export const DevicesPage = () => {
   const [search, setSearch] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showAddDevice, setShowAddDevice] = useState(false);
 
   const tunnelById = useMemo(() => {
     const map = new Map<string, TunnelInfo>();
@@ -256,6 +239,7 @@ export const DevicesPage = () => {
 
   const allGroups = useMemo(() => (data ? buildHostGroups(data) : []), [data]);
   const ipFilters = useMemo(() => buildIpFilterOptions(allGroups), [allGroups]);
+  const hostOptions = useMemo(() => (data ? buildAvailableHostOptions(data) : []), [data]);
 
   const trimmedQuery = search.trim().toLowerCase();
 
@@ -276,7 +260,11 @@ export const DevicesPage = () => {
           };
         }
 
-        const deviceMatches = matchesQuery(trimmedQuery, [group.ip, group.machineLabel]);
+        const deviceMatches = matchesQuery(trimmedQuery, [
+          group.ip,
+          group.machineLabel,
+          group.hostId,
+        ]);
         const matchedProjects = group.projects.filter((project) => {
           const tunnel = project.tunnel ? tunnelById.get(project.tunnel.tunnel_id) : undefined;
           return matchesQuery(trimmedQuery, [
@@ -329,12 +317,14 @@ export const DevicesPage = () => {
   const totals = useMemo(() => {
     let projects = 0;
     let connected = 0;
+    let agents = 0;
     for (const group of allGroups) {
       const stats = getDeviceStats(group, tunnelById);
       projects += stats.projectCount;
       connected += stats.connectedCount;
+      if (group.hasAgent) agents += 1;
     }
-    return { devices: allGroups.length, projects, connected };
+    return { devices: allGroups.length, projects, connected, agents };
   }, [allGroups, tunnelById]);
 
   if (isLoading) return <p className="text-muted-foreground">Loading...</p>;
@@ -359,6 +349,9 @@ export const DevicesPage = () => {
           <p className="text-xs tabular-nums text-muted-foreground">
             {totals.devices} {totals.devices === 1 ? "device" : "devices"} · {totals.projects}{" "}
             {totals.projects === 1 ? "project" : "projects"} · {totals.connected} connected
+            {totals.agents > 0
+              ? ` · ${String(totals.agents)} ${totals.agents === 1 ? "agent" : "agents"}`
+              : ""}
           </p>
         </div>
       </div>
@@ -372,6 +365,16 @@ export const DevicesPage = () => {
           variant="primary"
         >
           New Tunnel
+        </Btn>
+        <Btn
+          onClick={() => {
+            setShowAddDevice(true);
+          }}
+        >
+          <span className="inline-flex items-center gap-1">
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add Device
+          </span>
         </Btn>
         <Btn
           onClick={() => {
@@ -457,12 +460,21 @@ export const DevicesPage = () => {
         onClose={() => {
           setShowCreate(false);
         }}
+        hostOptions={hostOptions}
       />
       <ImportTunnelModal
         open={showImport}
         onClose={() => {
           setShowImport(false);
         }}
+        hostOptions={hostOptions}
+      />
+      <AddDeviceModal
+        open={showAddDevice}
+        onClose={() => {
+          setShowAddDevice(false);
+        }}
+        agentAuthEnabled={Boolean(data.agent_auth_enabled)}
       />
     </div>
   );

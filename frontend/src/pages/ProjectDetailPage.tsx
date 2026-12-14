@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   Info,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
 import { formatErrorMessage } from "@/api/client";
 import { NewServiceRouteCard, ServiceCard } from "@/components/ServiceCard";
 import {
+  AddDeviceModal,
   CreateTunnelModal,
   DeleteTunnelModal,
   RecreateTunnelModal,
@@ -44,7 +46,7 @@ import type {
 interface ResolvedProjectView {
   data: DashboardResponse;
   device: HostGroup | null;
-  localProject: Project | null;
+  dockerProject: Project | null;
   remoteTunnel: TunnelInfo | null;
   requestedId: string;
 }
@@ -52,7 +54,7 @@ interface ResolvedProjectView {
 const ProjectDetailView = ({
   data,
   device,
-  localProject,
+  dockerProject,
   remoteTunnel,
   requestedId,
 }: ResolvedProjectView) => {
@@ -66,6 +68,7 @@ const ProjectDetailView = ({
   } = useTunnelMutations();
 
   const [showCreate, setShowCreate] = useState(false);
+  const [showAddDevice, setShowAddDevice] = useState(false);
   const [draftTunnel, setDraftTunnel] = useState<DraftTunnel | null>(null);
   const [routeDrafts, setRouteDrafts] = useState<Record<string, EditableRoute>>({});
   const [editingRouteKey, setEditingRouteKey] = useState<string | null>(null);
@@ -87,15 +90,23 @@ const ProjectDetailView = ({
 
   // Clear local optimistic draft tunnel once dashboard refetch returns the real tunnel.
   useEffect(() => {
-    if (!draftTunnel || !localProject?.tunnel) return;
-    if (localProject.tunnel.tunnel_id === draftTunnel.tunnel_id) {
+    if (!draftTunnel || !dockerProject?.tunnel) return;
+    if (dockerProject.tunnel.tunnel_id === draftTunnel.tunnel_id) {
       setDraftTunnel(null);
     }
-  }, [localProject, draftTunnel]);
+  }, [dockerProject, draftTunnel]);
 
-  const activeTunnelSummary = localProject
-    ? (localProject.tunnel ??
-      (draftTunnel?.project === localProject.project ? draftTunnel : null))
+  const draftMatchesProject = Boolean(
+    dockerProject &&
+      draftTunnel &&
+      draftTunnel.project === dockerProject.project &&
+      (!draftTunnel.machine_key ||
+        !dockerProject.machine_key ||
+        draftTunnel.machine_key === dockerProject.machine_key),
+  );
+
+  const activeTunnelSummary = dockerProject
+    ? (dockerProject.tunnel ?? (draftMatchesProject ? draftTunnel : null))
     : remoteTunnel;
 
   const fullTunnel = useMemo(() => {
@@ -113,9 +124,9 @@ const ProjectDetailView = ({
   }, [fullTunnel, draftTunnel, activeTunnelSummary]);
 
   const services = useMemo(() => {
-    if (localProject) {
+    if (dockerProject) {
       return buildLocalProjectServices(
-        localProject,
+        dockerProject,
         tunnelRoutes,
         activeTunnelSummary?.tunnel_id ?? null,
       );
@@ -124,7 +135,7 @@ const ProjectDetailView = ({
       return buildTunnelServices(remoteTunnel);
     }
     return [];
-  }, [localProject, remoteTunnel, tunnelRoutes, activeTunnelSummary]);
+  }, [dockerProject, remoteTunnel, tunnelRoutes, activeTunnelSummary]);
 
   const serviceOptions = useMemo(() => buildProjectServiceOptions(services), [services]);
 
@@ -174,7 +185,7 @@ const ProjectDetailView = ({
     );
   };
 
-  if (!localProject && !remoteTunnel) {
+  if (!dockerProject && !remoteTunnel) {
     return (
       <div className="space-y-3">
         {device ? (
@@ -203,18 +214,33 @@ const ProjectDetailView = ({
     );
   }
 
-  const projectTitle = localProject?.project ?? remoteTunnel?.name ?? requestedId;
-  const hostIp = device?.ip ?? remoteTunnel?.origin_ip ?? data.local_ip ?? "Local Host";
+  const projectTitle = dockerProject?.project ?? remoteTunnel?.name ?? requestedId;
+  const hostIp =
+    device?.ip ??
+    dockerProject?.origin_ip ??
+    remoteTunnel?.origin_ip ??
+    data.local_ip ??
+    "Local Host";
   const hostMachine =
     device?.machineLabel ??
-    ([remoteTunnel?.host_label, remoteTunnel?.arch].filter(Boolean).join(" · ") ||
+    ([dockerProject?.host_id ?? remoteTunnel?.host_label, dockerProject?.arch ?? remoteTunnel?.arch]
+      .filter(Boolean)
+      .join(" · ") ||
       data.local_host_id ||
       data.local_arch ||
       "local");
-  const isLocal = Boolean(localProject);
+  const hasDockerInventory = Boolean(dockerProject);
+  const isLocalHost = Boolean(
+    dockerProject && (dockerProject.is_local_host ?? (!dockerProject.agent_connected && device?.isLocalHost !== false)),
+  );
+  const isAgentHost = Boolean(
+    dockerProject && (dockerProject.agent_connected || device?.hasAgent),
+  );
+  const targetHostId = dockerProject?.host_id ?? device?.hostId ?? null;
   const hostDockflareUrl = device ? findHostDockflareUrl(device) : null;
+  const suggestedHost = device?.hostId ?? hostMachine.split(" · ")[0] ?? "host";
 
-  const runningCount = isLocal
+  const runningCount = hasDockerInventory
     ? services.filter((s) => s.source === "container" && s.status === "running").length
     : 0;
   const exposedCount = services.filter((s) => s.routes.length > 0).length;
@@ -222,7 +248,10 @@ const ProjectDetailView = ({
   return (
     <div className="space-y-4">
       {/* Breadcrumb */}
-      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <nav
+        aria-label="Breadcrumb"
+        className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+      >
         <Link to="/" className="inline-flex items-center gap-1 hover:text-foreground">
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Devices
@@ -257,12 +286,17 @@ const ProjectDetailView = ({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-base font-semibold text-foreground">{projectTitle}</h1>
-              {isLocal && (
+              {isLocalHost && (
                 <span className="rounded bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary">
                   This Host
                 </span>
               )}
-              {localProject?.networks.map((net) => (
+              {isAgentHost && (
+                <span className="rounded bg-green-500/15 px-2 py-0.5 text-xs font-medium text-green-700 dark:text-green-400">
+                  Agent · {targetHostId ?? hostMachine}
+                </span>
+              )}
+              {dockerProject?.networks.map((net) => (
                 <span
                   key={net}
                   className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
@@ -352,27 +386,41 @@ const ProjectDetailView = ({
         </div>
       </div>
 
-      {/* Remote host visibility note */}
-      {!isLocal && (
+      {/* Cloudflare-only remote visibility note (disappears once host connects an agent) */}
+      {!hasDockerInventory && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/25 px-3.5 py-2 text-xs text-muted-foreground">
           <div className="flex items-center gap-2">
             <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Showing services routed through Cloudflare Tunnel. Unexposed Docker containers on this
-              remote device are only visible from Dockflare running on that host.
+              Showing services routed through Cloudflare Tunnel. Connect the lightweight Dockflare
+              Agent on this device to view and expose all Docker services from here.
             </span>
           </div>
-          {hostDockflareUrl && (
-            <a
-              href={hostDockflareUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
-            >
-              Open host Dockflare
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-          )}
+          <div className="flex items-center gap-3">
+            {!device?.isOffline && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddDevice(true);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+              >
+                <Plug className="h-3 w-3" aria-hidden="true" />
+                Connect Agent
+              </button>
+            )}
+            {hostDockflareUrl && (
+              <a
+                href={hostDockflareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+              >
+                Open host Dockflare
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            )}
+          </div>
         </div>
       )}
 
@@ -393,7 +441,7 @@ const ProjectDetailView = ({
               </span>
             </h2>
             <span className="text-xs tabular-nums text-muted-foreground">
-              {isLocal
+              {hasDockerInventory
                 ? `${String(runningCount)} running · ${String(exposedCount)} exposed`
                 : `${String(tunnelRoutes.length)} ${tunnelRoutes.length === 1 ? "route" : "routes"}`}
             </span>
@@ -418,7 +466,7 @@ const ProjectDetailView = ({
         {services.length === 0 && !addingGlobalRoute ? (
           <div className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
             <p>
-              {isLocal
+              {hasDockerInventory
                 ? "No containers found in this Docker project."
                 : "No services or ingress routes configured for this project yet."}
             </p>
@@ -475,7 +523,7 @@ const ProjectDetailView = ({
                   setNewServiceRoute({ hostname: "", service: "", path: "" });
                 }}
                 onCreateTunnel={
-                  !activeTunnelSummary && isLocal
+                  !activeTunnelSummary && hasDockerInventory
                     ? () => {
                         setShowCreate(true);
                       }
@@ -506,28 +554,37 @@ const ProjectDetailView = ({
         )}
       </section>
 
-      {localProject && (
+      {dockerProject && (
         <CreateTunnelModal
           open={showCreate}
           onClose={() => {
             setShowCreate(false);
           }}
-          project={localProject.project}
+          project={dockerProject.project}
+          hostId={targetHostId}
           onCreated={(created) => {
             setDraftTunnel({
               tunnel_id: created.tunnel_id,
               name: created.name,
-              project: localProject.project,
+              project: dockerProject.project,
+              machine_key: dockerProject.machine_key,
               status: "connected",
               connections: 0,
-              machine: data.local_ip
-                ? `${data.local_ip} (${data.local_arch ?? "local"})`
-                : "local",
-              routes: buildDraftRoutes(localProject),
+              machine: hostIp ? `${hostIp} (${dockerProject.arch ?? data.local_arch ?? "host"})` : "local",
+              routes: buildDraftRoutes(dockerProject),
             });
           }}
         />
       )}
+
+      <AddDeviceModal
+        open={showAddDevice}
+        onClose={() => {
+          setShowAddDevice(false);
+        }}
+        agentAuthEnabled={Boolean(data.agent_auth_enabled)}
+        suggestedHostId={suggestedHost}
+      />
 
       {confirmDelete && activeTunnelSummary && (
         <DeleteTunnelModal
@@ -541,7 +598,7 @@ const ProjectDetailView = ({
               onSuccess: () => {
                 setConfirmDelete(false);
                 setDraftTunnel(null);
-                if (!isLocal) {
+                if (!hasDockerInventory) {
                   if (device) {
                     void navigate({
                       to: "/devices/$deviceId",
@@ -570,7 +627,7 @@ const ProjectDetailView = ({
             recreateMut.mutate(id, {
               onSuccess: () => {
                 setConfirmRecreate(false);
-                if (!isLocal) {
+                if (!hasDockerInventory) {
                   if (device) {
                     void navigate({
                       to: "/devices/$deviceId",
@@ -599,21 +656,21 @@ export const ProjectDetailPage = () => {
     if (!data) return null;
     const groups = buildHostGroups(data);
     const device = findHostGroup(groups, deviceId);
-    const localProject =
+    const dockerProject =
       device?.projects.find((p) => p.project === projectId) ??
       data.projects.find((p) => p.project === projectId) ??
       null;
-    const remoteTunnel = localProject
+    const remoteTunnel = dockerProject
       ? null
       : (device?.tunnels.find((t) => t.tunnel_id === projectId || t.name === projectId) ??
         data.tunnels.find((t) => t.tunnel_id === projectId || t.name === projectId) ??
         null);
     const resolvedDevice =
       device ??
-      (localProject ? findDeviceForProject(groups, localProject.project) : null) ??
+      (dockerProject ? findDeviceForProject(groups, dockerProject.project) : null) ??
       (remoteTunnel ? findDeviceForTunnel(groups, remoteTunnel.tunnel_id) : null);
 
-    return { device: resolvedDevice, localProject, remoteTunnel };
+    return { device: resolvedDevice, dockerProject, remoteTunnel };
   }, [data, deviceId, projectId]);
 
   if (isLoading) return <p className="text-muted-foreground">Loading project...</p>;
@@ -633,7 +690,7 @@ export const ProjectDetailPage = () => {
     <ProjectDetailView
       data={data}
       device={resolved.device}
-      localProject={resolved.localProject}
+      dockerProject={resolved.dockerProject}
       remoteTunnel={resolved.remoteTunnel}
       requestedId={projectId}
     />
@@ -647,9 +704,9 @@ export const LegacyProjectPage = () => {
   const resolved = useMemo(() => {
     if (!data) return null;
     const groups = buildHostGroups(data);
-    const localProject = data.projects.find((p) => p.project === projectName) ?? null;
+    const dockerProject = data.projects.find((p) => p.project === projectName) ?? null;
     const device = findDeviceForProject(groups, projectName);
-    return { device, localProject };
+    return { device, dockerProject };
   }, [data, projectName]);
 
   if (isLoading) return <p className="text-muted-foreground">Loading project...</p>;
@@ -669,7 +726,7 @@ export const LegacyProjectPage = () => {
     <ProjectDetailView
       data={data}
       device={resolved.device}
-      localProject={resolved.localProject}
+      dockerProject={resolved.dockerProject}
       remoteTunnel={null}
       requestedId={projectName}
     />
@@ -688,7 +745,7 @@ export const LegacyTunnelPage = () => {
       ? null
       : (data.tunnels.find((t) => t.tunnel_id === tunnelId) ?? null);
     const device = findDeviceForTunnel(groups, tunnelId);
-    return { device, localProject: linkedProject, remoteTunnel };
+    return { device, dockerProject: linkedProject, remoteTunnel };
   }, [data, tunnelId]);
 
   if (isLoading) return <p className="text-muted-foreground">Loading project...</p>;
@@ -708,7 +765,7 @@ export const LegacyTunnelPage = () => {
     <ProjectDetailView
       data={data}
       device={resolved.device}
-      localProject={resolved.localProject}
+      dockerProject={resolved.dockerProject}
       remoteTunnel={resolved.remoteTunnel}
       requestedId={tunnelId}
     />

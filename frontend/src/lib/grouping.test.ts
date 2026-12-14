@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  buildAvailableHostOptions,
   buildHostGroups,
   buildIpFilterOptions,
   findHostDockflareUrl,
@@ -206,6 +207,76 @@ describe("buildHostGroups", () => {
       { value: "98.40.139.139", label: "98.40.139.139", count: 2 },
       { value: "152.53.135.70", label: "152.53.135.70", count: 1 },
       { value: "offline", label: "Offline", count: 1 },
+    ]);
+  });
+
+  test("groups multi-host agent projects onto their own devices and lists target host options", () => {
+    const base = makeDashboard();
+    base.agents = [
+      {
+        host_id: "161H",
+        public_ip: "98.40.139.139",
+        arch: "amd64",
+        hostname: "home-161",
+        agent_version: "0.1.0",
+        connected_at: "2026-12-13T00:00:00Z",
+        last_seen: "2026-12-13T00:01:00Z",
+        inventory_updated_at: "2026-12-13T00:01:00Z",
+        container_count: 2,
+        project_count: 1,
+        machine_key: "98.40.139.139::161H",
+      },
+      {
+        host_id: "199R",
+        public_ip: "203.0.113.99",
+        arch: "amd64",
+        hostname: "vps-199",
+        agent_version: "0.1.0",
+        connected_at: "2026-12-13T00:00:00Z",
+        last_seen: "2026-12-13T00:01:00Z",
+        inventory_updated_at: null,
+        container_count: 0,
+        project_count: 0,
+        machine_key: "203.0.113.99::199R",
+      },
+    ];
+    base.projects.push({
+      project: "anywebalert-stage",
+      host_id: "161H",
+      machine_key: "98.40.139.139::161H",
+      origin_ip: "98.40.139.139",
+      arch: "amd64",
+      is_local_host: false,
+      agent_connected: true,
+      networks: ["anywebalert-stage_default"],
+      containers: [],
+      tunnel: null,
+    });
+
+    const groups = buildHostGroups(base);
+    // Order: This Host -> Agent-connected hosts -> Cloudflare-only hosts -> Offline
+    expect(groups.map((g) => g.key)).toEqual([
+      "98.40.139.139::MacBook",
+      "98.40.139.139::161H",
+      "203.0.113.99::199R",
+      "98.40.139.139::171H",
+      "152.53.135.70::070R",
+      "offline",
+    ]);
+
+    const agent161 = findHostGroup(groups, "98.40.139.139--161H");
+    expect(agent161?.hasAgent).toBe(true);
+    expect(agent161?.hasDockerInventory).toBe(true);
+    expect(agent161?.projects.map((p) => p.project)).toEqual(["anywebalert-stage"]);
+
+    const emptyAgent = findHostGroup(groups, "203.0.113.99--199R");
+    expect(emptyAgent?.hasAgent).toBe(true);
+    expect(emptyAgent?.projects).toEqual([]);
+
+    expect(buildAvailableHostOptions(base)).toEqual([
+      { hostId: "MacBook", label: "MacBook (This Host)", isLocal: true },
+      { hostId: "161H", label: "161H (Agent · amd64)", isLocal: false },
+      { hostId: "199R", label: "199R (Agent · amd64)", isLocal: false },
     ]);
   });
 });
