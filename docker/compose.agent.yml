@@ -1,0 +1,41 @@
+# Lightweight Dockflare Outbound Host Agent stack.
+# Deploy on worker servers instead of the full Dockflare UI/backend.
+# Requires zero open ports and zero CF_TOKEN on worker hosts.
+services:
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      NETWORKS: 1
+      SERVICES: 0
+      TASKS: 0
+      INFO: 1
+      IMAGES: 1
+      EVENTS: 1
+      POST: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - internal
+
+  agent:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.agent
+    restart: unless-stopped
+    env_file:
+      - ../.env.agent
+    environment:
+      DOCKFLARE_DOCKER_HOST: tcp://socket-proxy:2375
+      DOCKFLARE_HUB_URL: ${DOCKFLARE_HUB_URL:?DOCKFLARE_HUB_URL must be set}
+      DOCKFLARE_AGENT_TOKEN: ${DOCKFLARE_AGENT_TOKEN:?DOCKFLARE_AGENT_TOKEN must be set}
+      DOCKFLARE_HOST_ID: ${DOCKFLARE_HOST_ID:?DOCKFLARE_HOST_ID must be set}
+    networks:
+      - internal
+    depends_on:
+      - socket-proxy
+
+networks:
+  internal:
+    driver: bridge
