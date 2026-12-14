@@ -8,15 +8,21 @@ import {
   Globe,
   Layers,
   Network,
+  Plug,
   Search,
   Server,
   WifiOff,
 } from "lucide-react";
 import { formatErrorMessage } from "@/api/client";
-import { CreateTunnelModal, ImportTunnelModal } from "@/components/TunnelModals";
+import {
+  AddDeviceModal,
+  CreateTunnelModal,
+  ImportTunnelModal,
+} from "@/components/TunnelModals";
 import { Btn, StatusDot } from "@/components/ui";
 import { useDashboardQuery, useTunnelMutations } from "@/hooks/useDashboardData";
 import {
+  buildAvailableHostOptions,
   buildHostGroups,
   findHostDockflareUrl,
   findHostGroup,
@@ -30,7 +36,7 @@ const matchesQuery = (query: string, fields: (string | null | undefined)[]): boo
   return fields.some((field) => field?.toLowerCase().includes(query));
 };
 
-const LocalProjectCard = ({
+const DockerProjectCard = ({
   deviceId,
   project,
   tunnel,
@@ -202,6 +208,7 @@ export const DeviceDetailPage = () => {
   const [statusFilter, setStatusFilter] = useState<"all" | "connected" | "other">("all");
   const [showCreate, setShowCreate] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showAddDevice, setShowAddDevice] = useState(false);
 
   const tunnelById = useMemo(() => {
     const map = new Map<string, TunnelInfo>();
@@ -213,6 +220,7 @@ export const DeviceDetailPage = () => {
 
   const groups = useMemo(() => (data ? buildHostGroups(data) : []), [data]);
   const device = useMemo(() => findHostGroup(groups, deviceId), [groups, deviceId]);
+  const hostOptions = useMemo(() => (data ? buildAvailableHostOptions(data) : []), [data]);
 
   const filtered = useMemo(() => {
     if (!device) return { projects: [], tunnels: [], standalone: [] };
@@ -291,11 +299,15 @@ export const DeviceDetailPage = () => {
   const Icon = device.isOffline ? WifiOff : Server;
   const totalCount = device.projects.length + device.tunnels.length;
   const otherCount = totalCount - stats.connectedCount;
+  const suggestedHost = device.hostId ?? device.machineLabel.split(" · ")[0] ?? "host";
 
   return (
     <div className="space-y-4">
       {/* Breadcrumb */}
-      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <nav
+        aria-label="Breadcrumb"
+        className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+      >
         <Link to="/" className="inline-flex items-center gap-1 hover:text-foreground">
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Devices
@@ -322,6 +334,16 @@ export const DeviceDetailPage = () => {
                   This Host
                 </span>
               )}
+              {device.hasAgent && (
+                <span className="rounded bg-green-500/15 px-2 py-0.5 text-xs font-medium text-green-700 dark:text-green-400">
+                  Agent connected
+                </span>
+              )}
+              {!device.hasDockerInventory && !device.isOffline && (
+                <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                  Cloudflare only
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
@@ -345,7 +367,7 @@ export const DeviceDetailPage = () => {
                 <strong className="font-semibold text-foreground">{stats.routeCount}</strong>{" "}
                 {stats.routeCount === 1 ? "route" : "routes"}
               </span>
-              {device.isLocalHost && stats.totalContainers > 0 && (
+              {device.hasDockerInventory && stats.totalContainers > 0 && (
                 <span>
                   <strong className="font-semibold text-foreground">
                     {stats.runningContainers}/{stats.totalContainers}
@@ -357,6 +379,18 @@ export const DeviceDetailPage = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {!device.hasDockerInventory && !device.isOffline && (
+              <Btn
+                onClick={() => {
+                  setShowAddDevice(true);
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Plug className="h-3.5 w-3.5" aria-hidden="true" />
+                  Connect Agent
+                </span>
+              </Btn>
+            )}
             {hostDockflareUrl && (
               <a
                 href={hostDockflareUrl}
@@ -454,7 +488,11 @@ export const DeviceDetailPage = () => {
       filtered.tunnels.length === 0 &&
       filtered.standalone.length === 0 ? (
         <div className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
-          <p>No matching projects on this device.</p>
+          <p>
+            {totalCount === 0
+              ? "No Docker projects or tunnels found on this device yet."
+              : "No matching projects on this device."}
+          </p>
           {(search || statusFilter !== "all") && (
             <div className="mt-3">
               <Btn
@@ -482,8 +520,8 @@ export const DeviceDetailPage = () => {
               </div>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                 {filtered.projects.map((project) => (
-                  <LocalProjectCard
-                    key={project.project}
+                  <DockerProjectCard
+                    key={`${project.machine_key ?? device.key}:${project.project}`}
                     deviceId={device.slug}
                     project={project}
                     tunnel={project.tunnel ? tunnelById.get(project.tunnel.tunnel_id) : undefined}
@@ -510,10 +548,7 @@ export const DeviceDetailPage = () => {
               </h2>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {filtered.standalone.map((container) => (
-                  <article
-                    key={container.container_id}
-                    className="rounded-xl border bg-card p-4"
-                  >
+                  <article key={container.container_id} className="rounded-xl border bg-card p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2">
@@ -552,12 +587,24 @@ export const DeviceDetailPage = () => {
         onClose={() => {
           setShowCreate(false);
         }}
+        hostId={device.hasDockerInventory ? device.hostId : undefined}
+        hostOptions={hostOptions}
       />
       <ImportTunnelModal
         open={showImport}
         onClose={() => {
           setShowImport(false);
         }}
+        defaultHostId={device.hasDockerInventory ? device.hostId : undefined}
+        hostOptions={hostOptions}
+      />
+      <AddDeviceModal
+        open={showAddDevice}
+        onClose={() => {
+          setShowAddDevice(false);
+        }}
+        agentAuthEnabled={Boolean(data.agent_auth_enabled)}
+        suggestedHostId={suggestedHost}
       />
     </div>
   );

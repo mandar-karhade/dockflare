@@ -354,7 +354,11 @@ describe("Dockflare devices, projects, and service cards", () => {
         "/tunnels",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ name: "beta-tunnel", primary_compose_project: "beta" }),
+          body: JSON.stringify({
+            name: "beta-tunnel",
+            primary_compose_project: "beta",
+            host_id: "MacBook",
+          }),
         }),
       );
     });
@@ -551,5 +555,125 @@ describe("Dockflare devices, projects, and service cards", () => {
         (node.textContent || "").includes("DNS already exists for conflict.example.com (HTTP 409)"),
       ),
     ).toBe(true);
+  });
+
+  test("renders connected remote agent projects with all services as cards and routes Create Tunnel to agent host_id", async () => {
+    const multiHostDashboard: DashboardResponse = {
+      ...dashboard,
+      agent_auth_enabled: true,
+      has_local_docker: true,
+      agents: [
+        {
+          host_id: "161H",
+          public_ip: "98.40.139.139",
+          arch: "amd64",
+          hostname: "home-161",
+          agent_version: "0.1.0",
+          connected_at: "2026-12-13T00:00:00Z",
+          last_seen: "2026-12-13T00:01:00Z",
+          inventory_updated_at: "2026-12-13T00:01:00Z",
+          container_count: 2,
+          project_count: 1,
+          machine_key: "98.40.139.139::161H",
+        },
+      ],
+      projects: [
+        ...dashboard.projects,
+        {
+          project: "anywebalert-stage",
+          host_id: "161H",
+          machine_key: "98.40.139.139::161H",
+          origin_ip: "98.40.139.139",
+          arch: "amd64",
+          is_local_host: false,
+          agent_connected: true,
+          networks: ["anywebalert-stage_default"],
+          containers: [
+            {
+              container_id: "awa-web",
+              name: "anywebalert-stage-web-1",
+              service: "web",
+              image: "anywebalert:latest",
+              status: "running",
+              ports: [5560],
+              networks: ["anywebalert-stage_default"],
+              is_cloudflared: false,
+              hostname: null,
+              target_service_url: null,
+              tunnel_name: null,
+              tunnel_id: null,
+            },
+            {
+              container_id: "awa-db",
+              name: "anywebalert-stage-db-1",
+              service: "db",
+              image: "postgres:16-alpine",
+              status: "running",
+              ports: [5432],
+              networks: ["anywebalert-stage_default"],
+              is_cloudflared: false,
+              hostname: null,
+              target_service_url: null,
+              tunnel_name: null,
+              tunnel_id: null,
+            },
+          ],
+          tunnel: null,
+        },
+      ],
+    };
+
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(multiHostDashboard);
+      if (path === "/tunnels" && options?.method === "POST") {
+        return Promise.resolve({
+          tunnel_id: "tun-awa",
+          name: "anywebalert-stage",
+          host_id: "161H",
+          status: "created",
+        });
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
+
+    renderApp("/");
+
+    // Add Device modal works from Devices toolbar
+    fireEvent.click(await screen.findByRole("button", { name: /Add Device/i }));
+    expect(screen.getByRole("heading", { name: "Connect a Device Agent" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    // Agent device shows Agent connected badge
+    const agentDevice = screen.getByRole("link", { name: "98.40.139.139 161H · amd64" });
+    expect(within(agentDevice).getByText("Agent connected")).toBeInTheDocument();
+    fireEvent.click(agentDevice);
+
+    // Drill into anywebalert-stage on 161H -> shows BOTH web and unexposed db as Service Cards!
+    fireEvent.click(await screen.findByRole("link", { name: /anywebalert-stage/i }));
+    expect(await screen.findByText("Agent · 161H")).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Service web" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Service db" })).toBeInTheDocument();
+
+    // Create Tunnel routes directly to host_id: "161H"
+    const [createBtn] = screen.getAllByRole("button", { name: "Create Tunnel" });
+    if (!createBtn) throw new Error("Expected Create Tunnel button");
+    fireEvent.click(createBtn);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "anywebalert-stage" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/tunnels",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            name: "anywebalert-stage",
+            primary_compose_project: "anywebalert-stage",
+            host_id: "161H",
+          }),
+        }),
+      );
+    });
   });
 });

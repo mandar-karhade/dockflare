@@ -11,6 +11,12 @@ export interface ContainerEntry {
   target_service_url: string | null;
   tunnel_name: string | null;
   tunnel_id: string | null;
+  host_id?: string | null;
+  machine_key?: string | null;
+  origin_ip?: string | null;
+  arch?: string | null;
+  is_local_host?: boolean;
+  agent_connected?: boolean;
 }
 
 export interface ProjectTunnel {
@@ -28,6 +34,12 @@ export interface ProjectTunnel {
 
 export interface Project {
   project: string;
+  host_id?: string | null;
+  machine_key?: string | null;
+  origin_ip?: string | null;
+  arch?: string | null;
+  is_local_host?: boolean;
+  agent_connected?: boolean;
   networks: string[];
   containers: ContainerEntry[];
   tunnel: ProjectTunnel | null;
@@ -44,6 +56,7 @@ export interface TunnelSidecar {
   project: string | null;
   networks: string[];
   status: string;
+  host_id?: string | null;
 }
 
 export interface TunnelInfo {
@@ -53,6 +66,8 @@ export interface TunnelInfo {
   connections: number;
   is_local: boolean;
   has_local_sidecar?: boolean;
+  agent_connected?: boolean;
+  host_id?: string | null;
   machine: string;
   machine_key?: string;
   host_label?: string | null;
@@ -62,10 +77,27 @@ export interface TunnelInfo {
   sidecar: TunnelSidecar | null;
 }
 
+export interface ConnectedAgentInfo {
+  host_id: string;
+  public_ip: string | null;
+  arch: string;
+  hostname: string | null;
+  agent_version: string;
+  connected_at: string;
+  last_seen: string;
+  inventory_updated_at: string | null;
+  container_count: number;
+  project_count: number;
+  machine_key?: string;
+}
+
 export interface DashboardResponse {
   projects: Project[];
   standalone: ContainerEntry[];
   tunnels: TunnelInfo[];
+  agents?: ConnectedAgentInfo[];
+  agent_auth_enabled?: boolean;
+  has_local_docker?: boolean;
   machines: Record<string, number>;
   local_ip: string | null;
   local_arch?: string | null;
@@ -91,12 +123,14 @@ export interface ExportedConfig {
 export interface CreatedTunnel {
   tunnel_id: string;
   name: string;
+  host_id?: string | null;
 }
 
 export interface DraftTunnel {
   tunnel_id: string;
   name: string;
   project: string;
+  machine_key?: string | null;
   status: string;
   connections: number;
   machine: string;

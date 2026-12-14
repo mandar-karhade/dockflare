@@ -11,7 +11,10 @@ export interface HostGroup {
   slug: string;
   ip: string;
   machineLabel: string;
+  hostId: string | null;
   isLocalHost: boolean;
+  hasAgent: boolean;
+  hasDockerInventory: boolean;
   isOffline: boolean;
   projects: Project[];
   tunnels: TunnelInfo[];
@@ -22,6 +25,12 @@ export interface IpFilterOption {
   value: string;
   label: string;
   count: number;
+}
+
+export interface HostOption {
+  hostId: string;
+  label: string;
+  isLocal: boolean;
 }
 
 export interface DeviceStats {
@@ -74,60 +83,158 @@ export const buildHostGroups = (data: DashboardResponse): HostGroup[] => {
 
   const groups = new Map<string, HostGroup>();
 
-  const standaloneContainers = data.standalone.filter((c) => !c.is_cloudflared);
-  if (data.projects.length > 0 || standaloneContainers.length > 0) {
-    groups.set(localKey, {
-      key: localKey,
-      slug: toDeviceSlug(localKey),
-      ip: localIp,
-      machineLabel: formatMachineLabel(localHostId, localArch, "local"),
-      isLocalHost: true,
-      isOffline: false,
-      projects: [...data.projects].sort((a, b) => a.project.localeCompare(b.project)),
-      tunnels: [],
-      standalone: [...standaloneContainers].sort((a, b) => a.name.localeCompare(b.name)),
-    });
-  }
-
-  for (const tunnel of data.tunnels) {
-    if (associatedTunnelIds.has(tunnel.tunnel_id)) continue;
-
-    const isLocalTunnel = Boolean(tunnel.has_local_sidecar) || tunnel.machine_key === localKey;
-    const key = isLocalTunnel ? localKey : tunnelGroupKey(tunnel);
-    const isOffline =
-      key === "offline" || (!isLocalTunnel && !tunnel.origin_ip && tunnel.machine === "unknown");
-
-    let group = groups.get(key);
+  const ensureGroup = (params: {
+    key: string;
+    ip: string;
+    machineLabel: string;
+    hostId: string | null;
+    isLocalHost: boolean;
+    hasAgent: boolean;
+    isOffline: boolean;
+  }): HostGroup => {
+    let group = groups.get(params.key);
     if (!group) {
       group = {
-        key,
-        slug: toDeviceSlug(key),
-        ip: isOffline ? "Offline / Unknown IP" : (tunnel.origin_ip ?? tunnel.machine),
-        machineLabel: isOffline
-          ? "No active connector"
-          : formatMachineLabel(
-              isLocalTunnel ? localHostId : tunnel.host_label,
-              isLocalTunnel ? localArch : tunnel.arch,
-              tunnel.machine,
-            ),
-        isLocalHost: isLocalTunnel,
-        isOffline,
+        key: params.key,
+        slug: toDeviceSlug(params.key),
+        ip: params.ip,
+        machineLabel: params.machineLabel,
+        hostId: params.hostId,
+        isLocalHost: params.isLocalHost,
+        hasAgent: params.hasAgent,
+        hasDockerInventory: params.isLocalHost || params.hasAgent,
+        isOffline: params.isOffline,
         projects: [],
         tunnels: [],
         standalone: [],
       };
-      groups.set(key, group);
+      groups.set(params.key, group);
+    } else {
+      if (params.hasAgent) {
+        group.hasAgent = true;
+        group.hasDockerInventory = true;
+      }
+      if (params.isLocalHost) {
+        group.isLocalHost = true;
+        group.hasDockerInventory = true;
+      }
+      if (!group.hostId && params.hostId) {
+        group.hostId = params.hostId;
+      }
     }
+    return group;
+  };
+
+  // 1. Seed connected agents so even empty freshly-connected hosts appear immediately
+  for (const agent of data.agents ?? []) {
+    const isHubHost = Boolean(
+      data.has_local_docker !== false && localHostId && agent.host_id === localHostId,
+    );
+    const key = isHubHost
+      ? localKey
+      : (agent.machine_key ?? `${agent.public_ip ?? "agent"}::${agent.host_id}`);
+    ensureGroup({
+      key,
+      ip: agent.public_ip ?? "Agent Host",
+      machineLabel: formatMachineLabel(agent.host_id, agent.arch, agent.host_id),
+      hostId: agent.host_id,
+      isLocalHost: isHubHost,
+      hasAgent: !isHubHost,
+      isOffline: false,
+    });
+  }
+
+  // 2. Group Docker Compose projects by their owning host (local Hub OR connected Agent)
+  for (const project of data.projects) {
+    const isProjectLocal =
+      project.is_local_host ?? (!project.agent_connected && (!project.machine_key || project.machine_key === localKey));
+    const hasAgent = Boolean(project.agent_connected);
+    const key = isProjectLocal
+      ? localKey
+      : (project.machine_key ?? `${project.origin_ip ?? "agent"}::${project.host_id ?? "host"}`);
+    const group = ensureGroup({
+      key,
+      ip: isProjectLocal ? localIp : (project.origin_ip ?? "Agent Host"),
+      machineLabel: isProjectLocal
+        ? formatMachineLabel(localHostId, localArch, "local")
+        : formatMachineLabel(project.host_id, project.arch, project.host_id ?? "Host"),
+      hostId: isProjectLocal ? localHostId : (project.host_id ?? null),
+      isLocalHost: isProjectLocal,
+      hasAgent,
+      isOffline: false,
+    });
+    group.projects.push(project);
+  }
+
+  // 3. Group standalone non-cloudflared containers by their owning host
+  for (const container of data.standalone) {
+    if (container.is_cloudflared) continue;
+    const isContainerLocal =
+      container.is_local_host ??
+      (!container.agent_connected && (!container.machine_key || container.machine_key === localKey));
+    const hasAgent = Boolean(container.agent_connected);
+    const key = isContainerLocal
+      ? localKey
+      : (container.machine_key ??
+        `${container.origin_ip ?? "agent"}::${container.host_id ?? "host"}`);
+    const group = ensureGroup({
+      key,
+      ip: isContainerLocal ? localIp : (container.origin_ip ?? "Agent Host"),
+      machineLabel: isContainerLocal
+        ? formatMachineLabel(localHostId, localArch, "local")
+        : formatMachineLabel(container.host_id, container.arch, container.host_id ?? "Host"),
+      hostId: isContainerLocal ? localHostId : (container.host_id ?? null),
+      isLocalHost: isContainerLocal,
+      hasAgent,
+      isOffline: false,
+    });
+    group.standalone.push(container);
+  }
+
+  // 4. Group unassociated tunnels (including Cloudflare-only fallback hosts & offline tunnels)
+  for (const tunnel of data.tunnels) {
+    if (associatedTunnelIds.has(tunnel.tunnel_id)) continue;
+
+    const isLocalTunnel = Boolean(tunnel.has_local_sidecar) || tunnel.machine_key === localKey;
+    const hasAgent = Boolean(tunnel.agent_connected);
+    const key = isLocalTunnel ? localKey : tunnelGroupKey(tunnel);
+    const isOffline =
+      !isLocalTunnel &&
+      !hasAgent &&
+      (key === "offline" || (!tunnel.origin_ip && tunnel.machine === "unknown"));
+
+    const group = ensureGroup({
+      key,
+      ip: isOffline
+        ? "Offline / Unknown IP"
+        : isLocalTunnel
+          ? localIp
+          : (tunnel.origin_ip ?? tunnel.machine),
+      machineLabel: isOffline
+        ? "No active connector"
+        : formatMachineLabel(
+            isLocalTunnel ? localHostId : (tunnel.host_id ?? tunnel.host_label),
+            isLocalTunnel ? localArch : tunnel.arch,
+            tunnel.machine,
+          ),
+      hostId: isLocalTunnel ? localHostId : (tunnel.host_id ?? null),
+      isLocalHost: isLocalTunnel,
+      hasAgent,
+      isOffline,
+    });
     group.tunnels.push(tunnel);
   }
 
   for (const group of groups.values()) {
+    group.projects.sort((a, b) => a.project.localeCompare(b.project));
     group.tunnels.sort((a, b) => a.name.localeCompare(b.name));
+    group.standalone.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   const sorted = Array.from(groups.values()).sort((a, b) => {
     if (a.isLocalHost !== b.isLocalHost) return a.isLocalHost ? -1 : 1;
     if (a.isOffline !== b.isOffline) return a.isOffline ? 1 : -1;
+    if (a.hasAgent !== b.hasAgent) return a.hasAgent ? -1 : 1;
     const aSameLocalIp = Boolean(data.local_ip && a.ip === data.local_ip);
     const bSameLocalIp = Boolean(data.local_ip && b.ip === data.local_ip);
     if (aSameLocalIp !== bSameLocalIp) return aSameLocalIp ? -1 : 1;
@@ -152,6 +259,32 @@ export const buildHostGroups = (data: DashboardResponse): HostGroup[] => {
   }
 
   return sorted;
+};
+
+export const buildAvailableHostOptions = (data: DashboardResponse): HostOption[] => {
+  const options: HostOption[] = [];
+  const seen = new Set<string>();
+
+  if (data.has_local_docker !== false && data.local_host_id) {
+    options.push({
+      hostId: data.local_host_id,
+      label: `${data.local_host_id} (This Host)`,
+      isLocal: true,
+    });
+    seen.add(data.local_host_id);
+  }
+
+  for (const agent of data.agents ?? []) {
+    if (seen.has(agent.host_id)) continue;
+    options.push({
+      hostId: agent.host_id,
+      label: `${agent.host_id} (Agent · ${agent.arch})`,
+      isLocal: false,
+    });
+    seen.add(agent.host_id);
+  }
+
+  return options;
 };
 
 export const findHostGroup = (groups: HostGroup[], deviceId: string): HostGroup | null =>
@@ -188,7 +321,8 @@ export const getDeviceStats = (
     totalContainers += containers.length;
     runningContainers += containers.filter((c) => c.status === "running").length;
     if (project.tunnel) {
-      routeCount += tunnelById.get(project.tunnel.tunnel_id)?.routes.length ?? project.tunnel.route_count;
+      routeCount +=
+        tunnelById.get(project.tunnel.tunnel_id)?.routes.length ?? project.tunnel.route_count;
     }
   }
 
@@ -217,7 +351,7 @@ export const getDeviceStats = (
 };
 
 export const findHostDockflareUrl = (group: HostGroup): string | null => {
-  if (group.isLocalHost || group.isOffline) return null;
+  if (group.isLocalHost || group.isOffline || group.hasAgent) return null;
   const dockflareTunnels = group.tunnels.filter(
     (t) => t.status === "connected" && t.name.toLowerCase().includes("dockflare"),
   );
