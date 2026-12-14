@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     )
 
     # Hub-Agent authentication (fail-closed when both are unset)
+    public_hostname: str = Field(
+        default="",
+        validation_alias=AliasChoices("TM_PUBLIC_HOSTNAME", "DOCKFLARE_PUBLIC_HOSTNAME"),
+    )
     agent_token: str = Field(
         default="",
         validation_alias=AliasChoices("TM_AGENT_TOKEN", "DOCKFLARE_AGENT_TOKEN"),
