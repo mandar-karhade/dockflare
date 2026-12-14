@@ -67,7 +67,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         BasicAuthMiddleware,
         username=settings.basic_auth_user,
         password=settings.basic_auth_password,
-        exempt_paths={"/api/v1/health"},
+        session_secret=settings.session_secret,
+        exempt_paths={
+            "/api/v1/health",
+            "/api/v1/auth/session",
+            "/api/v1/auth/login",
+            "/api/v1/auth/logout",
+        },
     )
     app.add_middleware(
         CORSMiddleware,

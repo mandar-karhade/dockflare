@@ -17,7 +17,15 @@ export const StatusDot = ({ status }: { status: string }) => {
   return <Dot color={color} />;
 };
 
-export const ThemeToggle = ({ theme, onToggle }: { theme: Theme; onToggle: () => void }) => {
+export const ThemeToggle = ({
+  theme,
+  onToggle,
+  className = "ml-auto",
+}: {
+  theme: Theme;
+  onToggle: () => void;
+  className?: string;
+}) => {
   const isDark = theme === "dark";
   const Icon = isDark ? Moon : Sun;
   return (
@@ -26,7 +34,7 @@ export const ThemeToggle = ({ theme, onToggle }: { theme: Theme; onToggle: () =>
       onClick={onToggle}
       aria-label={`Switch to ${isDark ? "light" : "dark"} theme`}
       title={`Switch to ${isDark ? "light" : "dark"} theme`}
-      className="ml-auto inline-flex h-8 items-center gap-2 rounded border bg-background px-2.5 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-muted"
+      className={`${className} inline-flex h-8 items-center gap-2 rounded border bg-background px-2.5 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-muted`.trim()}
     >
       <Icon className="h-3.5 w-3.5" aria-hidden="true" />
       {isDark ? "Dark" : "Light"}

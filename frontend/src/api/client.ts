@@ -37,6 +37,22 @@ export const formatErrorMessage = (error: unknown, fallback: string): string => 
   return fallback;
 };
 
+export interface AuthSessionResponse {
+  authenticated: boolean;
+  username: string | null;
+  auth_method: "session" | "basic" | null;
+}
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export const subscribeUnauthorized = (listener: UnauthorizedListener): (() => void) => {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+};
+
 export const apiFetch = async <T>(
   path: string,
   options?: RequestInit,
@@ -45,14 +61,23 @@ export const apiFetch = async <T>(
   if (!headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
+  if (!headers.has("X-Requested-With")) {
+    headers.set("X-Requested-With", "fetch");
+  }
 
   const response = await fetch(`${BASE_URL}${path}`, {
+    credentials: "same-origin",
     ...options,
     headers,
   });
 
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => ({}));
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      unauthorizedListeners.forEach((listener) => {
+        listener();
+      });
+    }
     throw new ApiError(response.status, extractErrorDetail(body, response.statusText));
   }
 
