@@ -37,3 +37,11 @@ class CFAPIError(TMError):
 
 class DockerError(TMError):
     """Docker operation failure."""
+
+
+class AgentUnavailableError(TMError):
+    """Requested remote Dockflare agent is not connected."""
+
+
+class AgentCommandError(TMError):
+    """Remote Dockflare agent failed to execute a command."""
