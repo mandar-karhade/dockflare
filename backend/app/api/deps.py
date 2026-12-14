@@ -9,6 +9,7 @@ from pathlib import Path
 from app.clients.cloudflare.client import CloudflareClient
 from app.clients.docker.client import DockerClient
 from app.config import PROJECT_ENV, Settings
+from app.services.agent_registry import AgentRegistry
 from app.services.cf_tunnel_cache import CloudflareTunnelCache
 
 
@@ -36,6 +37,7 @@ def load_cf_token() -> str:
 _cf_client: CloudflareClient | None = None
 _docker_client: DockerClient | None = None
 _cf_tunnel_cache: CloudflareTunnelCache | None = None
+_agent_registry: AgentRegistry | None = None
 
 
 def get_cf_client() -> CloudflareClient:
@@ -63,12 +65,22 @@ def get_cf_tunnel_cache() -> CloudflareTunnelCache:
     return _cf_tunnel_cache
 
 
+def get_agent_registry() -> AgentRegistry:
+    global _agent_registry
+    if _agent_registry is None:
+        _agent_registry = AgentRegistry()
+    return _agent_registry
+
+
 async def close_clients() -> None:
-    """Close and reset shared HTTP and Docker clients during shutdown."""
-    global _cf_client, _docker_client
+    """Close and reset shared HTTP, Docker, and Agent connections during shutdown."""
+    global _cf_client, _docker_client, _agent_registry
     cf_client, _cf_client = _cf_client, None
     docker_client, _docker_client = _docker_client, None
+    agent_registry, _agent_registry = _agent_registry, None
 
+    if agent_registry is not None:
+        await agent_registry.close_all()
     if cf_client is not None:
         await cf_client.close()
     if docker_client is not None:

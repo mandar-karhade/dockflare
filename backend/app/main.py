@@ -13,9 +13,18 @@ from fastapi.responses import JSONResponse
 from app.api.deps import close_clients
 from app.api.middleware import BasicAuthMiddleware, RequestIDMiddleware
 from app.api.static import router as static_router
+from app.api.v1.agents import ws_router as agents_ws_router
 from app.api.v1.router import api_router
 from app.config import Settings
-from app.core.errors import CFAPIError, ConflictError, DockerError, NotFoundError, TMError
+from app.core.errors import (
+    AgentCommandError,
+    AgentUnavailableError,
+    CFAPIError,
+    ConflictError,
+    DockerError,
+    NotFoundError,
+    TMError,
+)
 from app.logging_setup import setup_logging
 
 logger = structlog.get_logger()
@@ -87,13 +96,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning("docker.api_error", detail=exc.detail)
         return JSONResponse({"detail": f"Docker error: {exc.detail}"}, status_code=502)
 
+    @app.exception_handler(AgentUnavailableError)
+    async def _handle_agent_unavailable(
+        _request: Request, exc: AgentUnavailableError
+    ) -> JSONResponse:
+        logger.warning("agent.unavailable", detail=exc.detail)
+        return JSONResponse({"detail": exc.detail}, status_code=503)
+
+    @app.exception_handler(AgentCommandError)
+    async def _handle_agent_command_error(
+        _request: Request, exc: AgentCommandError
+    ) -> JSONResponse:
+        logger.warning("agent.command_error", detail=exc.detail)
+        return JSONResponse({"detail": exc.detail}, status_code=502)
+
     @app.exception_handler(TMError)
     async def _handle_tm_error(_request: Request, exc: TMError) -> JSONResponse:
         logger.error("dockflare.domain_error", detail=exc.detail)
         return JSONResponse({"detail": exc.detail}, status_code=500)
 
-    # API routes
+    # API & Agent WebSocket routes
     app.include_router(api_router)
+    app.include_router(agents_ws_router)
 
     # SPA fallthrough (must be last)
     app.include_router(static_router)

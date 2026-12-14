@@ -12,7 +12,15 @@ from httpx import ASGITransport, AsyncClient
 import app.api.v1.zones as zones_api
 from app.config import Settings
 from app.core import labels as lbl
-from app.core.errors import CFAPIError, ConflictError, DockerError, NotFoundError, TMError
+from app.core.errors import (
+    AgentCommandError,
+    AgentUnavailableError,
+    CFAPIError,
+    ConflictError,
+    DockerError,
+    NotFoundError,
+    TMError,
+)
 from app.main import create_app
 from app.services.dns_sync import resolve_zone_id
 from app.services.sidecar_discovery import discover_local_sidecars
@@ -26,6 +34,12 @@ from app.services.sidecar_discovery import discover_local_sidecars
         (ConflictError("already exists"), 409, "already exists"),
         (CFAPIError(1013, "duplicate tunnel name"), 502, "duplicate tunnel name"),
         (DockerError("daemon unavailable"), 502, "daemon unavailable"),
+        (
+            AgentUnavailableError("Agent '161H' is not connected"),
+            503,
+            "Agent '161H' is not connected",
+        ),
+        (AgentCommandError("Sidecar spawn failed"), 502, "Sidecar spawn failed"),
         (TMError("internal domain issue"), 500, "internal domain issue"),
     ],
 )

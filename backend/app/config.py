@@ -33,10 +33,26 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("TM_BASIC_AUTH_PASSWORD", "DOCKFLARE_BASIC_AUTH_PASSWORD"),
     )
 
+    # Hub-Agent authentication (fail-closed when both are unset)
+    agent_token: str = Field(
+        default="",
+        validation_alias=AliasChoices("TM_AGENT_TOKEN", "DOCKFLARE_AGENT_TOKEN"),
+    )
+    agent_tokens: str = Field(
+        default="",
+        validation_alias=AliasChoices("TM_AGENT_TOKENS", "DOCKFLARE_AGENT_TOKENS"),
+    )
+    agent_command_timeout: float = Field(
+        default=30.0,
+        validation_alias=AliasChoices(
+            "TM_AGENT_COMMAND_TIMEOUT", "DOCKFLARE_AGENT_COMMAND_TIMEOUT"
+        ),
+    )
+
     # Runtime data directory marker (parent directory stores recovery & HTTPS deploy state)
     db_path: str = "tm.db"
 
-    # Docker
+    # Docker (set empty string "" to run in Hub-only mode without a local Docker socket)
     docker_host: str = "tcp://socket-proxy:2375"
 
     # Cloudflare
@@ -46,3 +62,21 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:5173"]
 
     model_config = {"env_prefix": "TM_", "env_file": PROJECT_ENV, "extra": "ignore"}
+
+    def parsed_agent_tokens(self) -> dict[str, str]:
+        """Parse comma-separated 'HOST_ID=SECRET' per-host agent tokens."""
+        result: dict[str, str] = {}
+        for entry in self.agent_tokens.split(","):
+            raw = entry.strip()
+            if not raw or "=" not in raw:
+                continue
+            host_id, _, secret = raw.partition("=")
+            host_id = host_id.strip()
+            secret = secret.strip()
+            if host_id and secret:
+                result[host_id] = secret
+        return result
+
+    def agent_auth_enabled(self) -> bool:
+        """Return True if at least one Hub agent token is configured."""
+        return bool(self.agent_token.strip() or self.parsed_agent_tokens())
