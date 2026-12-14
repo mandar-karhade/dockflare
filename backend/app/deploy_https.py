@@ -15,6 +15,7 @@ from app.api.deps import load_cf_token
 from app.clients.cloudflare.client import CloudflareClient
 from app.config import Settings
 from app.server_inventory import DOMAIN, hostname_for_ip
+from app.utils.strings import is_valid_hostname
 
 
 def save_private(path: Path, content: str) -> None:
@@ -26,14 +27,40 @@ def save_private(path: Path, content: str) -> None:
     temporary.replace(path)
 
 
-async def provision(ip: str, directory: Path, client: CloudflareClient) -> str:
+async def _resolve_zone_for_hostname(hostname: str, client: CloudflareClient) -> tuple[str, str]:
+    if hostname == DOMAIN or hostname.endswith(f".{DOMAIN}"):
+        zones = (await client.get("/zones", params={"name": DOMAIN}))["result"]
+        if len(zones) != 1:
+            raise RuntimeError(f"Exactly one accessible {DOMAIN} zone is required")
+        zone = zones[0]
+        return str(zone["account"]["id"]), str(zone["id"])
+
+    parts = hostname.split(".")
+    for idx in range(1, len(parts) - 1):
+        candidate = ".".join(parts[idx:])
+        zones = (await client.get("/zones", params={"name": candidate}))["result"]
+        if len(zones) == 1:
+            zone = zones[0]
+            return str(zone["account"]["id"]), str(zone["id"])
+    raise RuntimeError(f"No accessible Cloudflare zone found for {hostname}")
+
+
+async def provision(
+    ip: str,
+    directory: Path,
+    client: CloudflareClient,
+    *,
+    public_hostname: str | None = None,
+) -> str:
     ip = str(ipaddress.IPv4Address(ip))
-    hostname = hostname_for_ip(ip)
-    zones = (await client.get("/zones", params={"name": DOMAIN}))["result"]
-    if len(zones) != 1:
-        raise RuntimeError(f"Exactly one accessible {DOMAIN} zone is required")
-    zone = zones[0]
-    account_id, zone_id = zone["account"]["id"], zone["id"]
+    override = (public_hostname or "").strip().rstrip(".").lower()
+    if override:
+        if not is_valid_hostname(override):
+            raise ValueError(f"Invalid DOCKFLARE_PUBLIC_HOSTNAME: {public_hostname!r}")
+        hostname = override
+    else:
+        hostname = hostname_for_ip(ip)
+    account_id, zone_id = await _resolve_zone_for_hostname(hostname, client)
     state_path = directory / "deployment-https.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else None
     if state and state["ip"] == ip:
@@ -111,24 +138,36 @@ async def provision(ip: str, directory: Path, client: CloudflareClient) -> str:
     return hostname
 
 
-async def main(ip: str, directory: Path) -> str:
-    hostname_for_ip(ip)
+async def main(
+    ip: str,
+    directory: Path,
+    *,
+    public_hostname: str | None = None,
+) -> str:
+    override = (public_hostname or "").strip()
+    if not override:
+        hostname_for_ip(ip)
     token = load_cf_token()
     if not token:
         raise RuntimeError("CF_TOKEN is required to provision HTTPS")
     client = CloudflareClient(token)
     try:
-        return await provision(ip, directory, client)
+        return await provision(ip, directory, client, public_hostname=override or None)
     finally:
         await client.close()
 
 
 if __name__ == "__main__":
-    hostname_for_ip(sys.argv[1])
-    directory = Path(Settings().db_path).parent
+    settings = Settings()
+    override_host = settings.public_hostname.strip()
+    if not override_host:
+        hostname_for_ip(sys.argv[1])
+    directory = Path(settings.db_path).parent
     with (directory / "deployment-https.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         # Retry logs must not contaminate the hostname consumed by deploy.sh.
         with redirect_stdout(sys.stderr):
-            hostname = asyncio.run(main(sys.argv[1], directory))
+            hostname = asyncio.run(
+                main(sys.argv[1], directory, public_hostname=override_host or None)
+            )
         print(hostname)

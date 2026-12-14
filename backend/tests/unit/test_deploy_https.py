@@ -124,3 +124,55 @@ async def test_migration_reuses_tunnel_and_retains_old_routes(tmp_path, cf):
     await provision("192.168.0.161", tmp_path, cf)
     assert cf.update_tunnel_config.await_args.args[2] == updated
     cf.create_tunnel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_public_hostname_override_provisions_generic_hub_hostname(tmp_path, cf):
+    old = "171h-dockflare.abbrv8.com"
+    state_path = tmp_path / "deployment-https.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "ip": "192.168.0.171",
+                "hostname": old,
+                "tunnel_id": "tunnel",
+                "tunnel_name": "171h-dockflare",
+            }
+        )
+    )
+    cf.get_tunnel.return_value = {"name": "171h-dockflare"}
+    cf.get_tunnel_config.return_value = {
+        "config": {
+            "ingress": [
+                {"hostname": old, "service": "http://frontend:80"},
+                {"service": "http_status:404"},
+            ]
+        }
+    }
+
+    hostname = await provision(
+        "192.168.0.171", tmp_path, cf, public_hostname="dockflare.abbrv8.com"
+    )
+    assert hostname == "dockflare.abbrv8.com"
+    cf.create_tunnel.assert_not_awaited()
+    updated = cf.update_tunnel_config.await_args.args[2]
+    assert updated["ingress"][0] == {
+        "hostname": "dockflare.abbrv8.com",
+        "service": "http://frontend:80",
+    }
+    cf.create_dns_record.assert_awaited_once_with(
+        "zone",
+        record_type="CNAME",
+        name="dockflare.abbrv8.com",
+        content="tunnel.cfargotunnel.com",
+        proxied=True,
+        comment="Dockflare deployment HTTPS",
+    )
+    assert json.loads(state_path.read_text())["hostname"] == "dockflare.abbrv8.com"
+
+
+@pytest.mark.asyncio
+async def test_invalid_public_hostname_override_rejected_before_cf_calls(tmp_path, cf):
+    with pytest.raises(ValueError, match="Invalid DOCKFLARE_PUBLIC_HOSTNAME"):
+        await provision("192.168.0.171", tmp_path, cf, public_hostname="not a hostname!")
+    assert cf.mock_calls == []
