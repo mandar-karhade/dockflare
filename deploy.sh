@@ -255,6 +255,7 @@ rsync -avz --delete \
   --exclude='__pycache__/' \
   --exclude='*.pyc' \
   --exclude='.env' \
+  --exclude='.env.agent' \
   --exclude='.https-tunnel.env' \
   --exclude='.DS_Store' \
   --exclude='backend/data/' \

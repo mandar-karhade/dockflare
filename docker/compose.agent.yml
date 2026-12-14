@@ -1,6 +1,10 @@
 # Lightweight Dockflare Outbound Host Agent stack.
 # Deploy on worker servers instead of the full Dockflare UI/backend.
 # Requires zero open ports and zero CF_TOKEN on worker hosts.
+# Uses its own Compose project name so it can run safely alongside an existing
+# dockflare stack during migration without colliding on socket-proxy/network names.
+name: dockflare-agent
+
 services:
   socket-proxy:
     image: tecnativa/docker-socket-proxy:latest
@@ -13,6 +17,7 @@ services:
       INFO: 1
       IMAGES: 1
       EVENTS: 1
+      # Set POST: 0 on sensitive hosts for strictly read-only monitoring mode.
       POST: 1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -24,6 +29,14 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.agent
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    tmpfs:
+      - /tmp
     env_file:
       - ../.env.agent
     environment:

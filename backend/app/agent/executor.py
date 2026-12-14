@@ -129,7 +129,15 @@ class AgentCommandExecutor:
         if not payload.tunnel_id.strip() or not payload.tunnel_name.strip():
             raise ValueError("tunnel_id and tunnel_name are required")
 
-        networks = [n for n in payload.networks if n and n != "bridge"]
+        for raw_net in payload.networks:
+            net_name = raw_net.strip()
+            if not net_name:
+                continue
+            lowered = net_name.lower()
+            if lowered in ("host", "none") or lowered.startswith("container:"):
+                raise ValueError(f"Disallowed Docker network mode: {net_name!r}")
+
+        networks = [n.strip() for n in payload.networks if n.strip() and n.strip() != "bridge"]
         if not networks:
             networks = await resolve_compose_networks(
                 self._docker,
