@@ -55,11 +55,18 @@ class AgentSettings(BaseSettings):
         default="info",
         validation_alias=AliasChoices("DOCKFLARE_LOG_LEVEL", "TM_LOG_LEVEL"),
     )
+    allow_insecure_ws: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DOCKFLARE_ALLOW_INSECURE_WS", "TM_ALLOW_INSECURE_WS"),
+    )
 
     model_config = {"extra": "ignore"}
 
     def websocket_url(self) -> str:
-        """Normalize DOCKFLARE_HUB_URL (http/https/ws/wss) into the /ws/agent endpoint."""
+        """Normalize DOCKFLARE_HUB_URL (http/https/ws/wss) into the /ws/agent endpoint.
+
+        Refuses plaintext ws:// for non-loopback hosts unless allow_insecure_ws is True.
+        """
         raw = self.hub_url.strip()
         if not raw:
             raise ValueError("DOCKFLARE_HUB_URL must be configured")
@@ -77,6 +84,14 @@ class AgentSettings(BaseSettings):
         ws_scheme = scheme_map.get(parsed.scheme.lower())
         if not ws_scheme or not parsed.netloc:
             raise ValueError(f"Unsupported DOCKFLARE_HUB_URL: {self.hub_url!r}")
+
+        hostname = (parsed.hostname or "").lower()
+        is_loopback = hostname in ("localhost", "127.0.0.1", "::1")
+        if ws_scheme == "ws" and not is_loopback and not self.allow_insecure_ws:
+            raise ValueError(
+                "Refusing plaintext ws:// for non-localhost Hub URL "
+                f"{self.hub_url!r}; use https:// or wss://"
+            )
 
         path = parsed.path.rstrip("/")
         if not path.endswith("/ws/agent"):

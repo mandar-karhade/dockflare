@@ -104,6 +104,18 @@ def test_agent_settings_websocket_url_normalization() -> None:
         AgentSettings(DOCKFLARE_HUB_URL="dockflare.abbrv8.com").websocket_url()
         == "wss://dockflare.abbrv8.com/ws/agent"
     )
+    # Refuse plaintext ws:// for non-loopback Hub URLs unless explicitly opted in
+    with pytest.raises(ValueError, match="plaintext ws://"):
+        AgentSettings(DOCKFLARE_HUB_URL="http://dockflare.abbrv8.com").websocket_url()
+    with pytest.raises(ValueError, match="plaintext ws://"):
+        AgentSettings(DOCKFLARE_HUB_URL="ws://192.168.0.171:8088").websocket_url()
+    assert (
+        AgentSettings(
+            DOCKFLARE_HUB_URL="http://192.168.0.171:8088",
+            DOCKFLARE_ALLOW_INSECURE_WS=True,
+        ).websocket_url()
+        == "ws://192.168.0.171:8088/ws/agent"
+    )
     with pytest.raises(ValueError, match="DOCKFLARE_HUB_URL"):
         AgentSettings(DOCKFLARE_HUB_URL="").websocket_url()
 
@@ -167,6 +179,28 @@ async def test_executor_spawn_validates_image_and_name_and_resolves_networks() -
     )
     assert bad_name.ok is False
     assert "Disallowed sidecar container name" in (bad_name.error or "")
+    assert docker.spawned == []
+
+    # Disallowed host / container:* network modes -> rejected
+    for bad_net in ("host", "none", "container:postgres"):
+        bad_net_res = await executor.execute(
+            HubCommand(
+                request_id=f"req-bad-net-{bad_net}",
+                action="spawn_cloudflared",
+                payload={
+                    "name": "cftunnel-anywebalert-web",
+                    "image": "cloudflare/cloudflared:2026.8.3",
+                    "token": "tok-1",
+                    "tunnel_id": "tun-1",
+                    "tunnel_name": "anywebalert-stage",
+                    "project": "anywebalert-stage",
+                    "service": "web",
+                    "networks": [bad_net],
+                },
+            )
+        )
+        assert bad_net_res.ok is False
+        assert "Disallowed Docker network mode" in (bad_net_res.error or "")
     assert docker.spawned == []
 
     # Valid spawn resolves Compose network and attaches labels
