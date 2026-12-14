@@ -103,12 +103,11 @@ DOCKFLARE_BASIC_AUTH_PASSWORD=change_me_to_a_long_random_password
 ```
 
 The Docker deployment serves the frontend and API through nginx with HTTP Basic Auth.
-Port 8088 binds to `127.0.0.1` by default. Use a Cloudflare Tunnel pointing to
-`http://frontend:80` on the Compose network for HTTPS access, or use
-`ssh -L 8088:127.0.0.1:8088 user@server` for local access.
-Requests forwarded by Cloudflare over HTTP redirect to HTTPS.
-Set `DOCKFLARE_BIND_ADDRESS` explicitly if a different host binding is required.
-Only localhost, private RFC1918 networks, `98.40.139.139`, and `2601:2c3:c37e:7c50:145e:92ce:290a:1ba2` are allowed through the reverse proxy.
+The production Compose stack publishes no host ports. Open the server's HTTPS
+hostname from `server-inventory.json`. Cloudflare Tunnel connects to
+`http://frontend:80` over the private Docker network. HTTP requests to that
+hostname redirect to HTTPS.
+Only localhost, private RFC1918 networks, and any optional comma-separated IPs/CIDRs configured via `DOCKFLARE_ALLOWED_IPS` are allowed through the reverse proxy.
 
 ### 3. Run setup
 
@@ -164,24 +163,66 @@ Updating Dockflare or restarting an existing container does **not** change that 
 
 **Editing routes:** Click "Edit" on a tunnel to modify its ingress rules. The service picker dropdown shows all running Docker containers with their ports.
 
-**Token rotation:** Click "Recreate" — this exports the config, deletes the old tunnel, creates a new one with the same routes, updates DNS, and spawns a new sidecar. Brief downtime during the switch.
+**Tunnel recreation.** Recreate saves the complete Cloudflare configuration before it stops the connector or deletes the tunnel. The switch to the replacement tunnel causes downtime. If a later step fails, look for the newest matching `tunnel-recovery-*.json` beside the backend database (in `/app/data` under Docker). The file contains the original tunnel ID, name, and full `config` object. To recover, apply that object to the replacement tunnel, reconnect its connector, and verify each DNS target. Recovery files are private to the backend user and retained across retries.
 
 **Backup/migration:** "Export" downloads a JSON config. "Import" creates a new tunnel from that config. Use this to move tunnels between servers.
+
+## Single Hub + Outbound Host Agents (Multi-Server Mode)
+
+Instead of deploying the full Dockflare stack (Nginx, React UI, FastAPI, and `CF_TOKEN`) on every server, run **one central Dockflare Hub** and a lightweight outbound-only agent on every other Docker host.
+
+- **Zero `CF_TOKEN` on worker servers:** Only the single Hub talks to Cloudflare.
+- **Zero open ports / zero VPN needed:** Agents open an outbound `wss://<hub>/ws/agent` WebSocket (works behind home NAT and Cloudflare Tunnel with 25s heartbeats and automatic reconnect).
+- **Zero app secret leakage:** Agents strip container `Config.Env` and `Config.Cmd` locally before pushing inventory to the Hub.
+- **Strict sidecar allowlist:** Agents only accept `sync_inventory`, `spawn_cloudflared` (official `cloudflare/cloudflared:*` images + `cftunnel-*` names only), and `remove_sidecar` (managed `cloudflared` containers only — never app/database containers).
+
+### 1. Enable Agent Connections on the Hub
+
+Add per-host pinned tokens to the Hub's `.env` (recommended so one host cannot impersonate another) and restart the Hub backend:
+
+```bash
+DOCKFLARE_AGENT_TOKENS=161H=<random-secret-1>,171H=<random-secret-2>,070R=<random-secret-3>,053R=<random-secret-4>
+```
+
+*(Alternatively, set a single `DOCKFLARE_AGENT_TOKEN=<secret>` for quick homelab setup. If neither is set, `/ws/agent` fails closed.)*
+
+### 2. Deploy the Tiny Agent on Each Worker Server
+
+Copy `.env.agent.example` to `.env.agent` on the worker host:
+
+```bash
+DOCKFLARE_HUB_URL=https://your-hub-dockflare.example.com
+DOCKFLARE_AGENT_TOKEN=<random-secret-for-this-host>
+DOCKFLARE_HOST_ID=161H
+```
+
+Start the 2-container agent stack (`socket-proxy` + `agent`):
+
+```bash
+docker compose -f docker/compose.agent.yml --env-file .env.agent up -d
+```
+
+Within a second, the server appears on the Hub's **Devices** page with an **Agent connected** badge, displaying all Docker Compose projects and unexposed services as cards. Creating, recreating, or deleting tunnels on that device automatically manages its `cloudflared` sidecar remotely.
+
+### 3. Migrating Off Duplicate Full Dockflare Installs
+
+1. Pick one host to be your **central Hub** and deploy `dev`/`main` with `DOCKFLARE_AGENT_TOKENS` configured.
+2. On each other server (`161H`, `171H`, `181H`, `070R`, `053R`, `146R`), deploy `docker/compose.agent.yml` with its `.env.agent` and verify the host shows **Agent connected** on the Hub UI with all of its Compose projects and services.
+3. Stop and remove the old full Dockflare stack on that worker server (`docker compose -f docker/compose.yml --profile https down`), remove its `CF_TOKEN` from that host's `.env`, and delete its retired per-host `*-dockflare` Cloudflare tunnel from the Hub UI.
 
 ## Architecture
 
 ```
-Browser  -->  Vite (dev) / Static (prod)  -->  FastAPI Backend
-                                                   |
-                                    +--------------+--------------+
-                                    |              |              |
-                              Docker API    Cloudflare API    SQLite DB
-                              (containers)  (tunnels/DNS)    (state)
+Browser  -->  Nginx / Vite  -->  FastAPI Hub Backend
+                                    |          |           |
+                              Local Docker  /ws/agent  Cloudflare API
+                              (optional)   (outbound    (tunnels/DNS/
+                                            agents)        zones)
 ```
 
-- **Backend:** Python 3.12, FastAPI, SQLModel, httpx, docker-py
-- **Frontend:** React 18, TypeScript, TanStack Query, Tailwind CSS, Vite
-- **Database:** SQLite (WAL mode) for tunnel state, audit logs, and caching
+- **Backend:** Python 3.12, FastAPI, Pydantic v2, httpx, docker-py, websockets (stateless — Cloudflare API & Docker daemons are live truth)
+- **Frontend:** React 18, TypeScript, TanStack Router, TanStack Query, Tailwind CSS, Vite
+- **Agent:** Standalone Python outbound WebSocket client (`python -m app.agent`, `docker/Dockerfile.agent`)
 
 ## Docker Compose Standard
 
@@ -231,17 +272,26 @@ MIT
 
 The header displays Dockflare's version beside its name and connection status, using `major.minor.patch` format (currently `0.1.0`). It is read from `frontend/package.json` at build time, so rebuild the frontend when changing the version. Keep the frontend package version, Python project version in `pyproject.toml`, and FastAPI version in `backend/app/main.py` aligned when making a release.
 
-## Deploy with an automatic HTTPS URL
+## Deploy with an inventory HTTPS URL
+
+Register each target IP in the root `server-inventory.json` before deployment.
+Values use the last IPv4 octet padded to three digits, followed by `H` for home
+or `R` for remote. For example, `192.168.0.161` maps to `161H` and
+`152.53.135.70` maps to `070R`. The resulting URLs are
+`https://161h-dockflare.abbrv8.com` and `https://070r-dockflare.abbrv8.com`.
 
 Run `./deploy.sh --host user@SERVER_IPV4` (optionally `--app-dir /existing/path`).
-The deployment creates a hostname such as `dockflare-152-abcd-70.abbrv8.com`:
-the first and last octets come from the target IPv4, and four random lowercase
-letters avoid hostname collisions. The domain is always `abbrv8.com`.
+Deployment validates the entire inventory, requires a unique synonym for the target,
+and stops before remote access if an entry is missing or invalid. The local inventory
+and the committed inventory on the selected origin branch must agree on the target.
+Commit and push inventory changes before using the regular deployment script.
+The same validation also applies to `--setup`, `--sync-only`, and direct HTTPS provisioning.
 
 The hostname and tunnel ID are saved in `deployment-https.json` inside the
-backend data volume. Redeploying the same target reuses them; changing the target
-IP creates a new identity. Keep the data volume when upgrading. Old hostnames,
-DNS records and tunnels are never automatically deleted; cleanup is manual.
+backend data volume. Existing installations reuse their saved tunnel and add the
+inventory hostname while retaining previous routes and addresses. Redeployment
+reuses the saved identity. Keep the data volume when upgrading. A hostname or tunnel
+name already owned by another service stops provisioning.
 
 The existing server `.env` is preserved. On a new server the local `.env` seeds
 the configuration, with a fresh encryption key if none was specified. The

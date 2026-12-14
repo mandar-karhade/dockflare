@@ -1,13 +1,14 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl sqlite3 \
+ && apt-get install -y --no-install-recommends curl \
  && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir uv
 
 WORKDIR /app
 COPY pyproject.toml ./
+COPY server-inventory.json ./server-inventory.json
 RUN uv pip install --system ".[dev]"
 
 EXPOSE 8088

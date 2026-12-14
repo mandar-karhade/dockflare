@@ -2,7 +2,7 @@
 # One-shot dev setup: uv -> venv -> python deps -> frontend deps -> docker perms -> server.
 # Idempotent: safe to re-run.
 #
-# Usage: scripts/setup.sh [--no-start] [--no-frontend] [--no-migrate]
+# Usage: scripts/setup.sh [--no-start] [--no-frontend]
 
 set -euo pipefail
 
@@ -11,12 +11,10 @@ cd "$REPO_ROOT"
 
 START_SERVER=true
 DO_FRONTEND=true
-DO_MIGRATE=true
 for arg in "$@"; do
   case "$arg" in
     --no-start)    START_SERVER=false ;;
     --no-frontend) DO_FRONTEND=false ;;
-    --no-migrate)  DO_MIGRATE=false ;;
     -h|--help)
       sed -n '2,6p' "$0"; exit 0 ;;
     *) printf 'unknown arg: %s\n' "$arg" >&2; exit 2 ;;
@@ -61,13 +59,7 @@ if $DO_FRONTEND; then
   (cd frontend && npm install)
 fi
 
-# 5. db migrations -----------------------------------------------------------
-if $DO_MIGRATE; then
-  log "Running alembic migrations..."
-  (cd backend && "$REPO_ROOT/.venv/bin/alembic" upgrade head)
-fi
-
-# 6. docker group ------------------------------------------------------------
+# 5. docker group ------------------------------------------------------------
 need_newgrp=false
 if ! getent group docker >/dev/null; then
   warn "docker group missing — is Docker installed? Skipping permissions step."

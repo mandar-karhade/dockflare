@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -111,3 +112,46 @@ async def test_empty_tunnel_config_is_normalized() -> None:
     result = await cache.get_all(client, "acc-1")
 
     assert result[0].config["config"].get("ingress", []) == []
+
+
+class SlowConcurrentCloudflareClient(CountingCloudflareClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_flight_tunnels = 0
+        self.peak_in_flight_tunnels = 0
+        self._active_by_tunnel: dict[str, int] = {}
+
+    async def _track(self, tunnel_id: str) -> None:
+        if self._active_by_tunnel.get(tunnel_id, 0) == 0:
+            self.in_flight_tunnels += 1
+            self.peak_in_flight_tunnels = max(self.peak_in_flight_tunnels, self.in_flight_tunnels)
+        self._active_by_tunnel[tunnel_id] = self._active_by_tunnel.get(tunnel_id, 0) + 1
+        try:
+            await asyncio.sleep(0.02)
+        finally:
+            self._active_by_tunnel[tunnel_id] -= 1
+            if self._active_by_tunnel[tunnel_id] == 0:
+                self.in_flight_tunnels -= 1
+
+    async def get_tunnel_connections(self, account_id: str, tunnel_id: str) -> list[dict[str, Any]]:
+        await self._track(tunnel_id)
+        return await super().get_tunnel_connections(account_id, tunnel_id)
+
+    async def get_tunnel_config(self, account_id: str, tunnel_id: str) -> dict[str, Any]:
+        await self._track(tunnel_id)
+        return await super().get_tunnel_config(account_id, tunnel_id)
+
+
+@pytest.mark.asyncio
+async def test_get_all_fetches_tunnels_concurrently_within_bound_and_preserves_order() -> None:
+    client = SlowConcurrentCloudflareClient()
+    client.seed_account("acc-1", "Account")
+    created = [await client.create_tunnel("acc-1", f"tun-{i}") for i in range(8)]
+    cache = CloudflareTunnelCache(max_concurrency=3)
+
+    result = await cache.get_all(client, "acc-1")
+
+    assert [item.tunnel["id"] for item in result] == [t["id"] for t in created]
+    assert 1 < client.peak_in_flight_tunnels <= 3
+    assert client.calls["get_tunnel_connections"] == 8
+    assert client.calls["get_tunnel_config"] == 8

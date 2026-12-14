@@ -1,17 +1,15 @@
-"""Common FastAPI dependencies — CF client, Docker client, DB session, Vault."""
+"""Common FastAPI dependencies — CF client, Docker client, and tunnel cache."""
 
 from __future__ import annotations
 
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
 
 from app.clients.cloudflare.client import CloudflareClient
-from app.clients.cloudflare.fake import FakeCloudflareClient
 from app.clients.docker.client import DockerClient
-from app.config import Settings
-from app.core.vault import VaultService
+from app.config import PROJECT_ENV, Settings
+from app.services.agent_registry import AgentRegistry
 from app.services.cf_tunnel_cache import CloudflareTunnelCache
 
 
@@ -28,9 +26,8 @@ def load_cf_token() -> str:
     env_token = os.environ.get("CF_TOKEN", "").strip()
     if env_token:
         return env_token
-    env_path = Path(__file__).resolve().parents[3] / ".env"
-    if env_path.exists():
-        for line in env_path.read_text().splitlines():
+    if PROJECT_ENV.exists():
+        for line in PROJECT_ENV.read_text().splitlines():
             line = line.strip()
             if line.startswith("CF_TOKEN=") and not line.startswith("#"):
                 return line.split("=", 1)[1].strip()
@@ -39,8 +36,8 @@ def load_cf_token() -> str:
 
 _cf_client: CloudflareClient | None = None
 _docker_client: DockerClient | None = None
-_vault: VaultService | None = None
 _cf_tunnel_cache: CloudflareTunnelCache | None = None
+_agent_registry: AgentRegistry | None = None
 
 
 def get_cf_client() -> CloudflareClient:
@@ -61,16 +58,30 @@ def get_docker_client() -> DockerClient:
     return _docker_client
 
 
-def get_vault() -> VaultService:
-    global _vault
-    if _vault is None:
-        settings = get_settings()
-        _vault = VaultService(key=settings.get_master_key())
-    return _vault
-
-
 def get_cf_tunnel_cache() -> CloudflareTunnelCache:
     global _cf_tunnel_cache
     if _cf_tunnel_cache is None:
         _cf_tunnel_cache = CloudflareTunnelCache()
     return _cf_tunnel_cache
+
+
+def get_agent_registry() -> AgentRegistry:
+    global _agent_registry
+    if _agent_registry is None:
+        _agent_registry = AgentRegistry()
+    return _agent_registry
+
+
+async def close_clients() -> None:
+    """Close and reset shared HTTP, Docker, and Agent connections during shutdown."""
+    global _cf_client, _docker_client, _agent_registry
+    cf_client, _cf_client = _cf_client, None
+    docker_client, _docker_client = _docker_client, None
+    agent_registry, _agent_registry = _agent_registry, None
+
+    if agent_registry is not None:
+        await agent_registry.close_all()
+    if cf_client is not None:
+        await cf_client.close()
+    if docker_client is not None:
+        await docker_client.close()

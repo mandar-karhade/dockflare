@@ -20,10 +20,13 @@ async def serve_spa(request: Request, full_path: str) -> Response:
     if full_path == "openapi.json" or full_path.startswith("api/") or full_path.startswith("ws"):
         return HTMLResponse(status_code=404, content='{"detail":"Not found"}')
 
-    file_path = STATIC_DIR / full_path
+    root = STATIC_DIR.resolve()
+    file_path = (root / full_path).resolve()
+    if not file_path.is_relative_to(root):
+        return Response(status_code=404)
     if file_path.is_file():
         return FileResponse(file_path)
     index = STATIC_DIR / "index.html"
-    if index.is_file():
+    if index.resolve().is_relative_to(root) and index.is_file():
         return FileResponse(index)
     return HTMLResponse("<h1>Tunnel Manager</h1><p>Frontend not built yet.</p>")

@@ -1,13 +1,19 @@
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { App } from "./App";
-import { apiFetch } from "./api/client";
+import { ApiError, apiFetch } from "./api/client";
+import type { DashboardResponse } from "./types/dockflare";
 
-vi.mock("./api/client", () => ({
-  apiFetch: vi.fn(),
-}));
+vi.mock("./api/client", async () => {
+  const actual = await vi.importActual<typeof import("./api/client")>("./api/client");
+  return {
+    ...actual,
+    apiFetch: vi.fn(),
+  };
+});
 
 const mockApiFetch = vi.mocked(apiFetch);
 
@@ -19,40 +25,33 @@ const installLocalStorage = () => {
       getItem: vi.fn((key: string) => values.get(key) ?? null),
       setItem: vi.fn((key: string, value: string) => values.set(key, value)),
       removeItem: vi.fn((key: string) => values.delete(key)),
-      clear: vi.fn(() => values.clear()),
+      clear: vi.fn(() => {
+        values.clear();
+      }),
     },
   });
 };
 
-const installSessionStorage = () => {
-  const values = new Map<string, string>();
-  Object.defineProperty(window, "sessionStorage", {
-    configurable: true,
-    value: {
-      getItem: vi.fn((key: string) => values.get(key) ?? null),
-      setItem: vi.fn((key: string, value: string) => values.set(key, value)),
-      removeItem: vi.fn((key: string) => values.delete(key)),
-      clear: vi.fn(() => values.clear()),
-    },
-  });
-};
-
-const renderApp = () => {
+const renderApp = (initialPath = "/") => {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false },
     },
   });
+  const history = createMemoryHistory({ initialEntries: [initialPath] });
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <App />
-    </QueryClientProvider>,
-  );
+  return {
+    history,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <App history={history} />
+      </QueryClientProvider>,
+    ),
+  };
 };
 
-const dashboard = {
+const dashboard: DashboardResponse = {
   projects: [
     {
       project: "alpha",
@@ -72,13 +71,31 @@ const dashboard = {
           tunnel_name: "alpha-tunnel",
           tunnel_id: "tun-alpha",
         },
+        {
+          container_id: "alpha-worker",
+          name: "alpha-worker-1",
+          service: "worker",
+          image: "python:3.12",
+          status: "running",
+          ports: [9000],
+          networks: ["alpha_default"],
+          is_cloudflared: false,
+          hostname: null,
+          target_service_url: null,
+          tunnel_name: null,
+          tunnel_id: null,
+        },
       ],
       tunnel: {
         tunnel_id: "tun-alpha",
         name: "alpha-tunnel",
         status: "connected",
         connections: 1,
-        machine: "local",
+        machine: "98.40.139.139 (arm64)",
+        machine_key: "98.40.139.139::MacBook",
+        host_label: "MacBook",
+        origin_ip: "98.40.139.139",
+        arch: "arm64",
         route_count: 1,
       },
     },
@@ -112,10 +129,34 @@ const dashboard = {
       status: "connected",
       connections: 1,
       is_local: true,
-      machine: "local",
-      origin_ip: "127.0.0.1",
+      has_local_sidecar: true,
+      machine: "98.40.139.139 (arm64)",
+      machine_key: "98.40.139.139::MacBook",
+      host_label: "MacBook",
+      origin_ip: "98.40.139.139",
+      arch: "arm64",
       routes: [{ hostname: "alpha.example.com", service: "http://web:8080", path: null }],
-      sidecar: { name: "cftunnel-alpha", project: "alpha", networks: ["alpha_default"], status: "running" },
+      sidecar: {
+        name: "cftunnel-alpha",
+        project: "alpha",
+        networks: ["alpha_default"],
+        status: "running",
+      },
+    },
+    {
+      tunnel_id: "tun-171h",
+      name: "171h-dockflare",
+      status: "connected",
+      connections: 4,
+      is_local: false,
+      has_local_sidecar: false,
+      machine: "98.40.139.139 (amd64)",
+      machine_key: "98.40.139.139::171H",
+      host_label: "171H",
+      origin_ip: "98.40.139.139",
+      arch: "amd64",
+      routes: [{ hostname: "171h.example.com", service: "http://frontend:80", path: null }],
+      sidecar: null,
     },
     {
       tunnel_id: "tun-orphan",
@@ -123,19 +164,30 @@ const dashboard = {
       status: "disconnected",
       connections: 0,
       is_local: false,
-      machine: "remote",
+      has_local_sidecar: false,
+      machine: "unknown",
+      machine_key: "offline",
+      host_label: null,
       origin_ip: null,
+      arch: null,
       routes: [{ hostname: "orphan.example.com", service: "http://ghost:8080", path: null }],
       sidecar: null,
     },
   ],
-  machines: { local: 1, remote: 1 },
-  local_ip: "127.0.0.1",
-  total_tunnels: 2,
+  machines: {
+    "98.40.139.139 (arm64)": 1,
+    "98.40.139.139 (amd64)": 1,
+    unknown: 1,
+  },
+  local_ip: "98.40.139.139",
+  local_arch: "arm64",
+  local_host_id: "MacBook",
+  local_machine_key: "98.40.139.139::MacBook",
+  total_tunnels: 3,
   total_projects: 2,
 };
 
-describe("dashboard actions", () => {
+describe("Dockflare devices, projects, and service cards", () => {
   afterEach(() => {
     cleanup();
     document.documentElement.classList.remove("dark");
@@ -145,139 +197,158 @@ describe("dashboard actions", () => {
   beforeEach(() => {
     mockApiFetch.mockReset();
     installLocalStorage();
-    installSessionStorage();
+    window.scrollTo = vi.fn();
     document.documentElement.classList.remove("dark");
     document.documentElement.style.colorScheme = "";
-    mockApiFetch.mockImplementation(async (path: string) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
-      if (path === "/containers") {
-        return {
-          projects: {
-            beta: [
-              {
-                compose_service: "api",
-                name: "beta-api-1",
-                exposed_ports: [3000],
-                status: "running",
-                is_cloudflared: false,
-              },
-            ],
-          },
-        };
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
+      if (path === "/zones") {
+        return Promise.resolve({
+          zones: [
+            {
+              zone_id: "z-1234567890abcdef",
+              zone_name: "example.com",
+              status: "active",
+              plan: "Free",
+            },
+          ],
+          total: 1,
+        });
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
   });
 
-  test("shows existing tunnel actions for a project that already has a tunnel", async () => {
-    renderApp();
+  test("renders separate device cards on overview, drills into a device page, then into a project with service cards", async () => {
+    renderApp("/");
 
-    const row = await screen.findByText("alpha-tunnel").then((node) => node.closest("tr"));
+    const localDevice = await screen.findByRole("link", { name: "98.40.139.139 MacBook · arm64" });
+    expect(within(localDevice).getByText("This Host")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "98.40.139.139 171H · amd64" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Offline / Unknown IP No active connector" }),
+    ).toBeInTheDocument();
 
-    expect(row).not.toBeNull();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Edit route" })).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Delete route" })).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Export tunnel configuration" })).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Refresh tunnel status" })).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Recreate tunnel" })).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByText("Delete Tunnel")).toBeInTheDocument();
-  });
+    // Filter devices by IP / Offline
+    fireEvent.click(screen.getByRole("button", { name: "Offline (1)" }));
+    expect(
+      screen.queryByRole("link", { name: "98.40.139.139 MacBook · arm64" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Offline / Unknown IP No active connector" }),
+    ).toBeInTheDocument();
 
-  test("action descriptions appear on hover and keyboard focus and dismiss on Escape", async () => {
-    renderApp();
-    const row = (await screen.findByText("alpha-tunnel")).closest("tr") as HTMLTableRowElement;
-    const edit = within(row).getByRole("button", { name: "Edit route" });
-    fireEvent.mouseEnter(edit);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Edit route");
-    expect(row.contains(screen.getByRole("tooltip"))).toBe(false);
-    fireEvent.mouseLeave(edit);
+    // Reset to All and search by hostname -> shows matching device with direct project jump link
+    fireEvent.click(screen.getByRole("button", { name: "All (3)" }));
+    fireEvent.change(screen.getByLabelText("Search devices, projects, hostnames, or IPs"), {
+      target: { value: "171h.example.com" },
+    });
+    expect(screen.getByRole("link", { name: "171h-dockflare" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("article", { name: "98.40.139.139 MacBook · arm64" }),
+    ).not.toBeInTheDocument();
+
+    // Clear search and drill into This Host device page
+    fireEvent.change(screen.getByLabelText("Search devices, projects, hostnames, or IPs"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("link", { name: "98.40.139.139 MacBook · arm64" }));
+
+    // Device page lists ONLY this device's projects
+    expect(await screen.findByRole("link", { name: /alpha/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /beta/i })).toBeInTheDocument();
+    expect(screen.queryByText("171h-dockflare")).not.toBeInTheDocument();
+
+    // Drill into project "alpha" -> shows each service as its own card with actions
+    fireEvent.click(screen.getByRole("link", { name: /alpha/i }));
+
+    const webCard = await screen.findByRole("article", { name: "Service web" });
+    const workerCard = screen.getByRole("article", { name: "Service worker" });
+    expect(within(webCard).getByText("alpha-web-1")).toBeInTheDocument();
+    expect(within(webCard).getByText("alpha.example.com")).toBeInTheDocument();
+    expect(within(webCard).getByRole("button", { name: "Edit route" })).toBeInTheDocument();
+    expect(within(webCard).getByRole("button", { name: "Delete route" })).toBeInTheDocument();
+    expect(within(workerCard).getByText("alpha-worker-1")).toBeInTheDocument();
+    expect(within(workerCard).getByRole("button", { name: /Expose service/i })).toBeInTheDocument();
+
+    // Tunnel-level controls + tooltip + recreate modal
+    expect(screen.getByRole("button", { name: "Export tunnel configuration" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh tunnel status" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete Tunnel" })).toBeInTheDocument();
+
+    const recreateBtn = screen.getByRole("button", { name: "Recreate tunnel" });
+    fireEvent.mouseEnter(recreateBtn);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Recreate tunnel");
+    fireEvent.keyDown(recreateBtn, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    fireEvent.focus(edit);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Edit route");
-    fireEvent.keyDown(edit, { key: "Escape" });
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-  });
 
-  test("recreate icon opens the existing confirmation without recreating the tunnel", async () => {
-    renderApp();
-    const row = (await screen.findByText("alpha-tunnel")).closest("tr") as HTMLTableRowElement;
-    fireEvent.click(within(row).getByRole("button", { name: "Recreate tunnel" }));
+    fireEvent.click(recreateBtn);
     expect(screen.getByRole("heading", { name: "Recreate Tunnel" })).toBeInTheDocument();
     expect(mockApiFetch.mock.calls.some(([path]) => path.endsWith("/recreate"))).toBe(false);
   });
 
-  test("shows project create once in the tunnel column for multiple services", async () => {
-    const betaProject = dashboard.projects[1]!;
-    const betaContainer = betaProject.containers[0]!;
-    mockApiFetch.mockImplementation(async (path: string) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") {
-        return {
-          ...dashboard,
-          projects: [
-            {
-              ...betaProject,
-              containers: [
-                betaContainer,
-                { ...betaContainer, container_id: "beta-worker", name: "beta-worker-1", service: "worker" },
-              ],
+  test("exposes an unexposed service directly from its service card", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
+      if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
+        return Promise.resolve({ status: "updated" });
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
+    renderApp("/devices/98.40.139.139--MacBook/projects/alpha");
+
+    const workerCard = await screen.findByRole("article", { name: "Service worker" });
+    fireEvent.click(within(workerCard).getByRole("button", { name: /Expose service/i }));
+    expect(within(workerCard).getByDisplayValue("http://worker:9000")).toBeInTheDocument();
+
+    fireEvent.change(within(workerCard).getByLabelText("Hostname"), {
+      target: { value: "worker.example.com" },
+    });
+    fireEvent.click(within(workerCard).getByRole("button", { name: "Save route" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/tunnels/tun-alpha/ingress",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({
+            original: null,
+            replacement: {
+              hostname: "worker.example.com",
+              service: "http://worker:9000",
+              path: null,
             },
-          ],
-          tunnels: [],
-        };
-      }
-      throw new Error(`Unhandled API path: ${path}`);
+          }),
+        }),
+      );
     });
-    renderApp();
-
-    await screen.findByText("beta");
-
-    expect(screen.getAllByText("Create New")).toHaveLength(1);
   });
 
-  test("shows project-scoped create action when a local project has no tunnel", async () => {
-    renderApp();
-
-    const row = await screen.findByText("beta").then((node) => node.closest("tr"));
-
-    expect(row).not.toBeNull();
-    expect(within(row as HTMLTableRowElement).getByText("Create New")).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByRole("button", { name: "Edit route" })).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByRole("button", { name: "Export tunnel configuration" })).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByRole("button", { name: "Refresh tunnel status" })).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByRole("button", { name: "Recreate tunnel" })).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByText("Delete Tunnel")).not.toBeInTheDocument();
-  });
-
-  test("project-scoped create asks only for a name and seeds route targets after creation", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
-      if (path === "/containers") {
-        return {
-          projects: {
-            beta: [
-              {
-                compose_service: "api",
-                name: "beta-api-1",
-                exposed_ports: [3000],
-                status: "running",
-                is_cloudflared: false,
-              },
-            ],
-          },
-        };
+  test("project-scoped create asks only for a name and exposes default targets on service cards", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
       }
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels" && options?.method === "POST") {
-        return { tunnel_id: "tun-beta", name: "beta-tunnel", status: "created" };
+        return Promise.resolve({ tunnel_id: "tun-beta", name: "beta-tunnel", status: "created" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
-    renderApp();
+    renderApp("/devices/98.40.139.139--MacBook/projects/beta");
 
-    const row = await screen.findByText("beta").then((node) => node.closest("tr"));
-    fireEvent.click(within(row as HTMLTableRowElement).getByText("Create New"));
+    const [createButton] = await screen.findAllByRole("button", { name: "Create Tunnel" });
+    if (!createButton) throw new Error("Expected Create Tunnel button");
+    fireEvent.click(createButton);
 
     expect(screen.getByText("Create New Tunnel")).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toBeInTheDocument();
@@ -285,210 +356,152 @@ describe("dashboard actions", () => {
     expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "beta-tunnel" } });
-    fireEvent.click(screen.getByText("Create"));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
         "/tunnels",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ name: "beta-tunnel", primary_compose_project: "beta" }),
+          body: JSON.stringify({
+            name: "beta-tunnel",
+            primary_compose_project: "beta",
+            host_id: "MacBook",
+          }),
         }),
       );
     });
     await screen.findByText("beta-tunnel");
-    expect(screen.queryByText("Editing: beta-tunnel")).not.toBeInTheDocument();
-    expect(screen.getByText("http://api:3000")).toBeInTheDocument();
+    const apiCard = screen.getByRole("article", { name: "Service api" });
+    expect(within(apiCard).getByText("http://api:3000")).toBeInTheDocument();
+    expect(within(apiCard).getByRole("button", { name: /Expose service/i })).toBeInTheDocument();
   });
 
-  test("saves hostname edits inline with sanitized hostname and service URL target", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
-      if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
-        return { status: "updated" };
-      }
-      throw new Error(`Unhandled API path: ${path}`);
-    });
-    renderApp();
-
-    const row = await screen.findByText("alpha-web-1").then((node) => node.closest("tr"));
-    expect(within(row as HTMLTableRowElement).queryByDisplayValue("alpha.example.com")).not.toBeInTheDocument();
-    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Edit route" }));
-    const hostname = within(row as HTMLTableRowElement).getByDisplayValue("alpha.example.com");
-    fireEvent.change(hostname, { target: { value: "https://app-stage.anywebalert.com" } });
-    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Save route" }));
-
-    await waitFor(() => {
-      expect(mockApiFetch).toHaveBeenCalledWith(
-        "/tunnels/tun-alpha/ingress",
-        expect.objectContaining({
-          method: "PUT",
-          body: JSON.stringify([
-            { hostname: "app-stage.anywebalert.com", service: "http://web:8080", path: null },
-          ]),
-        }),
-      );
-    });
-  });
-
-  test("shows saving state only on the row being saved", async () => {
-    const alphaProject = dashboard.projects[0]!;
-    const alphaContainer = alphaProject.containers[0];
-    const twoRouteDashboard = {
-      ...dashboard,
-      projects: [
-        {
-          ...alphaProject,
-          containers: [
-            alphaContainer,
-            {
-              ...alphaContainer,
-              container_id: "alpha-api",
-              name: "alpha-api-1",
-              service: "api",
-              ports: [3000],
-              hostname: "api.example.com",
-              target_service_url: "http://api:3000",
-            },
-          ],
-        },
-      ],
-      tunnels: [
-        {
-          ...dashboard.tunnels[0],
-          routes: [
-            { hostname: "alpha.example.com", service: "http://web:8080", path: null },
-            { hostname: "api.example.com", service: "http://api:3000", path: null },
-          ],
-        },
-      ],
-    };
-    let resolveSave: (value: unknown) => void = () => {};
+  test("saves hostname edits inline on a service card with project-scoped ServicePicker targets", async () => {
     mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
       if (path === "/health") return Promise.resolve({ status: "ok" });
-      if (path === "/dashboard") return Promise.resolve(twoRouteDashboard);
+      if (path === "/dashboard") return Promise.resolve(dashboard);
       if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
-        return new Promise((resolve) => { resolveSave = resolve; });
+        return Promise.resolve({ status: "updated" });
       }
       return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
-    renderApp();
+    renderApp("/projects/alpha");
 
-    const webRow = await screen.findByText("alpha-web-1").then((node) => node.closest("tr"));
-    const apiRow = await screen.findByText("alpha-api-1").then((node) => node.closest("tr"));
-    fireEvent.click(within(webRow as HTMLTableRowElement).getByRole("button", { name: "Edit route" }));
-    fireEvent.click(within(webRow as HTMLTableRowElement).getByRole("button", { name: "Save route" }));
-
-    expect(within(webRow as HTMLTableRowElement).getByRole("button", { name: "Saving route" })).toBeInTheDocument();
-    expect(within(apiRow as HTMLTableRowElement).getByRole("button", { name: "Edit route" })).toBeInTheDocument();
-    expect(within(apiRow as HTMLTableRowElement).queryByDisplayValue("api.example.com")).not.toBeInTheDocument();
-
-    resolveSave({ status: "updated" });
-  });
-
-  test("deletes a route inline by saving the tunnel ingress without that target", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
-      if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
-        return { status: "updated" };
-      }
-      throw new Error(`Unhandled API path: ${path}`);
+    const webCard = await screen.findByRole("article", { name: "Service web" });
+    fireEvent.click(within(webCard).getByRole("button", { name: "Edit route" }));
+    fireEvent.change(within(webCard).getByDisplayValue("alpha.example.com"), {
+      target: { value: "https://app-stage.anywebalert.com" },
     });
-    renderApp();
+    fireEvent.focus(within(webCard).getByDisplayValue("http://web:8080"));
 
-    const row = await screen.findByText("alpha-web-1").then((node) => node.closest("tr"));
-    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Delete route" }));
+    // Only services belonging to "alpha" appear; unrelated project "beta" (api:3000) is excluded
+    expect(within(webCard).getByText("alpha services")).toBeInTheDocument();
+    expect(within(webCard).queryByText("http://api:3000")).not.toBeInTheDocument();
+    fireEvent.click(within(webCard).getByRole("button", { name: /worker\s+http:\/\/worker:9000/ }));
+    fireEvent.click(within(webCard).getByRole("button", { name: "Save route" }));
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
         "/tunnels/tun-alpha/ingress",
         expect.objectContaining({
           method: "PUT",
-          body: JSON.stringify([]),
+          body: JSON.stringify({
+            original: dashboard.tunnels[0]?.routes[0],
+            replacement: {
+              hostname: "app-stage.anywebalert.com",
+              service: "http://worker:9000",
+              path: null,
+            },
+          }),
         }),
       );
     });
   });
 
-  test("saves the service URL when picking a target from the dropdown", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
-      if (path === "/containers") {
-        return {
-          projects: {
-            beta: [
-              {
-                compose_service: "api",
-                name: "beta-api-1",
-                exposed_ports: [3000],
-                status: "running",
-                is_cloudflared: false,
-              },
-            ],
-          },
-        };
+  test("deletes a route and adds a new service route on a remote project page without leaking local containers", async () => {
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
       }
-      if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
-        return { status: "updated" };
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
+      if (path === "/tunnels/tun-orphan/ingress" && options?.method === "PUT") {
+        return Promise.resolve({ status: "updated" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
-    renderApp();
+    renderApp("/tunnels/tun-orphan");
 
-    const row = await screen.findByText("alpha-web-1").then((node) => node.closest("tr"));
-    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Edit route" }));
-    fireEvent.focus(within(row as HTMLTableRowElement).getByDisplayValue("http://web:8080"));
-    fireEvent.click(await screen.findByRole("button", { name: /api\s+http:\/\/api:3000/ }));
-    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Save route" }));
+    expect(await screen.findByRole("heading", { name: "orphan-tunnel" })).toBeInTheDocument();
+    const ghostCard = screen.getByRole("article", { name: "Service ghost" });
+    expect(within(ghostCard).getByText("orphan.example.com")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export tunnel configuration" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh tunnel status" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recreate tunnel" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete Tunnel" })).toBeInTheDocument();
+
+    // Delete existing route
+    fireEvent.click(within(ghostCard).getByRole("button", { name: "Delete route" }));
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/tunnels/tun-orphan/ingress",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({ original: dashboard.tunnels[2]?.routes[0], replacement: null }),
+        }),
+      );
+    });
+
+    // Add a new service route card — ServicePicker must NOT show local Mac projects (alpha/beta)
+    fireEvent.click(screen.getByRole("button", { name: /Add Service Route/i }));
+    const newCard = screen.getByRole("article", { name: "New service route" });
+    const targetInput = within(newCard).getByLabelText("Target");
+    fireEvent.focus(targetInput);
+    expect(within(newCard).getByText("orphan-tunnel services")).toBeInTheDocument();
+    expect(within(newCard).queryByText("http://web:8080")).not.toBeInTheDocument();
+    expect(within(newCard).queryByText("http://api:3000")).not.toBeInTheDocument();
+
+    fireEvent.change(targetInput, {
+      target: { value: "http://app:9000" },
+    });
+    fireEvent.change(within(newCard).getByLabelText("Hostname"), {
+      target: { value: "new.example.com" },
+    });
+    fireEvent.click(within(newCard).getByRole("button", { name: "Save route" }));
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
-        "/tunnels/tun-alpha/ingress",
+        "/tunnels/tun-orphan/ingress",
         expect.objectContaining({
           method: "PUT",
-          body: JSON.stringify([
-            { hostname: "alpha.example.com", service: "http://api:3000", path: null },
-          ]),
+          body: JSON.stringify({
+            original: null,
+            replacement: { hostname: "new.example.com", service: "http://app:9000", path: null },
+          }),
         }),
       );
     });
-  });
-
-  test("allows editing one orphan route row at a time", async () => {
-    renderApp();
-
-    const row = await screen.findByText("orphan-tunnel").then((node) => node.closest("tr"));
-
-    expect(row).not.toBeNull();
-    expect(within(row as HTMLTableRowElement).queryByDisplayValue("orphan.example.com")).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Edit route" })).toBeInTheDocument();
-    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Edit route" }));
-    expect(within(row as HTMLTableRowElement).getByDisplayValue("orphan.example.com")).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByDisplayValue("http://ghost:8080")).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Save route" })).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).getByRole("button", { name: "Delete route" })).toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByRole("button", { name: "Export tunnel configuration" })).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByRole("button", { name: "Refresh tunnel status" })).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByRole("button", { name: "Recreate tunnel" })).not.toBeInTheDocument();
-    expect(within(row as HTMLTableRowElement).queryByText("Delete Tunnel")).not.toBeInTheDocument();
   });
 
   test("refresh action refreshes only the selected tunnel", async () => {
-    mockApiFetch.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === "/health") return { status: "ok" };
-      if (path === "/dashboard") return dashboard;
-      if (path === "/tunnels/tun-alpha/refresh" && options?.method === "POST") {
-        return { tunnel_id: "tun-alpha", status: "connected", connections: 1 };
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
       }
-      throw new Error(`Unhandled API path: ${path}`);
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
+      if (path === "/tunnels/tun-alpha/refresh" && options?.method === "POST") {
+        return Promise.resolve({ tunnel_id: "tun-alpha", status: "connected", connections: 1 });
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
     });
-    renderApp();
+    renderApp("/devices/98.40.139.139--MacBook/projects/alpha");
 
-    const row = await screen.findByText("alpha-tunnel").then((node) => node.closest("tr"));
-    fireEvent.click(within(row as HTMLTableRowElement).getByRole("button", { name: "Refresh tunnel status" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh tunnel status" }));
 
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
@@ -498,61 +511,253 @@ describe("dashboard actions", () => {
     });
   });
 
-  test("defaults to dark theme and toggles to light", async () => {
-    renderApp();
+  test("defaults to dark theme, toggles to light, and navigates to Zones", async () => {
+    renderApp("/");
 
     expect(await screen.findByLabelText("Switch to light theme")).toBeInTheDocument();
     expect(document.documentElement).toHaveClass("dark");
-    expect(window.localStorage.getItem("dockflare-theme")).toBe("dark");
 
     fireEvent.click(screen.getByLabelText("Switch to light theme"));
-
     expect(screen.getByLabelText("Switch to dark theme")).toBeInTheDocument();
     expect(document.documentElement).not.toHaveClass("dark");
-    expect(window.localStorage.getItem("dockflare-theme")).toBe("light");
+
+    fireEvent.click(screen.getByRole("link", { name: "Zones" }));
+    expect(await screen.findByText("example.com")).toBeInTheDocument();
   });
 
-  test.each([
-    [{ target: false, hostname: true, path: false, tunnel: false, status: true }, true],
-    [{ target: false, hostname: true, path: false, tunnel: false, status: false, project: true }, true],
-    [{ target: false, hostname: false, path: false, tunnel: true, status: false, project: false }, false],
-  ])("migrates legacy route visibility and reveals the editor", async (legacy, visible) => {
-    window.sessionStorage.setItem("dockflare-dashboard-columns", JSON.stringify(legacy));
-    renderApp();
+  test("displays detailed API error message when dashboard fails to load", async () => {
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") {
+        return Promise.reject(new ApiError(401, "Authentication required"));
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
 
-    const row = (await screen.findByText("alpha-web-1")).closest("tr") as HTMLTableRowElement;
-    expect(Boolean(screen.queryByRole("columnheader", { name: "Route" }))).toBe(visible);
-    expect(screen.getByRole("columnheader", { name: "Tunnel" })).toBeInTheDocument();
-    expect(screen.queryByRole("columnheader", { name: "Status" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("columnheader", { name: "Project" })).not.toBeInTheDocument();
-    expect(within(row.cells[0] as HTMLTableCellElement).getByText("alpha")).toBeInTheDocument();
-    fireEvent.click(within(row).getByRole("button", { name: "Edit route" }));
-    expect(screen.getByRole("columnheader", { name: "Route" })).toBeInTheDocument();
-    expect(within(row).getByLabelText("Target")).toHaveValue("http://web:8080");
-    expect(within(row).getByLabelText("Hostname")).toHaveValue("alpha.example.com");
-    expect(within(row).getByLabelText("Path")).toHaveValue("");
+    renderApp("/");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Failed to load dashboard: Authentication required (HTTP 401)",
+    );
   });
 
-  test("hides dashboard columns for the session and resets the view", async () => {
-    renderApp();
+  test("surfaces route save errors via alert and toast without mutating cached projects", async () => {
+    const frozenProjects = Object.freeze([dashboard.projects[1], dashboard.projects[0]]);
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") {
+        return Promise.resolve({
+          ...dashboard,
+          projects: frozenProjects,
+        });
+      }
+      if (path === "/tunnels/tun-alpha/ingress" && options?.method === "PUT") {
+        return Promise.reject(new ApiError(409, "DNS already exists for conflict.example.com"));
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
 
-    expect(await screen.findByRole("columnheader", { name: "Route" })).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Columns"));
-    fireEvent.click(screen.getByLabelText("Route"));
+    renderApp("/devices/98.40.139.139--MacBook/projects/alpha");
 
-    expect(screen.queryByRole("columnheader", { name: "Route" })).not.toBeInTheDocument();
-    expect(window.sessionStorage.getItem("dockflare-dashboard-columns")).toContain('"route":false');
+    const webCard = await screen.findByRole("article", { name: "Service web" });
+    fireEvent.click(within(webCard).getByRole("button", { name: "Edit route" }));
+    fireEvent.change(within(webCard).getByDisplayValue("alpha.example.com"), {
+      target: { value: "conflict.example.com" },
+    });
+    fireEvent.click(within(webCard).getByRole("button", { name: "Save route" }));
 
-    cleanup();
-    renderApp();
+    const alerts = await screen.findAllByRole("alert");
+    expect(
+      alerts.some((node) =>
+        (node.textContent || "").includes("DNS already exists for conflict.example.com (HTTP 409)"),
+      ),
+    ).toBe(true);
+  });
 
-    await screen.findByText("alpha-tunnel");
-    expect(screen.queryByRole("columnheader", { name: "Route" })).not.toBeInTheDocument();
+  test("renders connected remote agent projects with all services as cards and routes Create Tunnel to agent host_id", async () => {
+    const multiHostDashboard: DashboardResponse = {
+      ...dashboard,
+      agent_auth_enabled: true,
+      has_local_docker: true,
+      agents: [
+        {
+          host_id: "161H",
+          public_ip: "98.40.139.139",
+          arch: "amd64",
+          hostname: "home-161",
+          agent_version: "0.1.0",
+          connected_at: "2026-12-13T00:00:00Z",
+          last_seen: "2026-12-13T00:01:00Z",
+          inventory_updated_at: "2026-12-13T00:01:00Z",
+          container_count: 2,
+          project_count: 1,
+          machine_key: "98.40.139.139::161H",
+        },
+      ],
+      projects: [
+        ...dashboard.projects,
+        {
+          project: "anywebalert-stage",
+          host_id: "161H",
+          machine_key: "98.40.139.139::161H",
+          origin_ip: "98.40.139.139",
+          arch: "amd64",
+          is_local_host: false,
+          agent_connected: true,
+          networks: ["anywebalert-stage_default"],
+          containers: [
+            {
+              container_id: "awa-web",
+              name: "anywebalert-stage-web-1",
+              service: "web",
+              image: "anywebalert:latest",
+              status: "running",
+              ports: [5560],
+              networks: ["anywebalert-stage_default"],
+              is_cloudflared: false,
+              hostname: null,
+              target_service_url: null,
+              tunnel_name: null,
+              tunnel_id: null,
+            },
+            {
+              container_id: "awa-db",
+              name: "anywebalert-stage-db-1",
+              service: "db",
+              image: "postgres:16-alpine",
+              status: "running",
+              ports: [5432],
+              networks: ["anywebalert-stage_default"],
+              is_cloudflared: false,
+              hostname: null,
+              target_service_url: null,
+              tunnel_name: null,
+              tunnel_id: null,
+            },
+          ],
+          tunnel: null,
+        },
+      ],
+    };
 
-    fireEvent.click(screen.getByText("Columns"));
-    fireEvent.click(screen.getByText("Reset View"));
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve({ authenticated: true, username: "admin", auth_method: "session" });
+      }
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(multiHostDashboard);
+      if (path === "/tunnels" && options?.method === "POST") {
+        return Promise.resolve({
+          tunnel_id: "tun-awa",
+          name: "anywebalert-stage",
+          host_id: "161H",
+          status: "created",
+        });
+      }
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
 
-    expect(screen.getByRole("columnheader", { name: "Route" })).toBeInTheDocument();
-    expect(window.sessionStorage.getItem("dockflare-dashboard-columns")).toContain('"route":true');
+    renderApp("/");
+
+    // Add Device modal works from Devices toolbar
+    fireEvent.click(await screen.findByRole("button", { name: /Add Device/i }));
+    expect(screen.getByRole("heading", { name: "Connect a Device Agent" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    // Agent device shows Agent connected badge
+    const agentDevice = screen.getByRole("link", { name: "98.40.139.139 161H · amd64" });
+    expect(within(agentDevice).getByText("Agent connected")).toBeInTheDocument();
+    fireEvent.click(agentDevice);
+
+    // Drill into anywebalert-stage on 161H -> shows BOTH web and unexposed db as Service Cards!
+    fireEvent.click(await screen.findByRole("link", { name: /anywebalert-stage/i }));
+    expect(await screen.findByText("Agent · 161H")).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Service web" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Service db" })).toBeInTheDocument();
+
+    // Create Tunnel routes directly to host_id: "161H"
+    const [createBtn] = screen.getAllByRole("button", { name: "Create Tunnel" });
+    if (!createBtn) throw new Error("Expected Create Tunnel button");
+    fireEvent.click(createBtn);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "anywebalert-stage" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith(
+        "/tunnels",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            name: "anywebalert-stage",
+            primary_compose_project: "anywebalert-stage",
+            host_id: "161H",
+          }),
+        }),
+      );
+    });
+  });
+
+  test("renders dedicated login landing page when unauthenticated, signs in, and signs out", async () => {
+    let signedIn = false;
+    mockApiFetch.mockImplementation((path: string, options?: RequestInit) => {
+      if (path === "/auth/session") {
+        return Promise.resolve(
+          signedIn
+            ? { authenticated: true, username: "admin", auth_method: "session" }
+            : { authenticated: false, username: null, auth_method: null },
+        );
+      }
+      if (path === "/auth/login" && options?.method === "POST") {
+        const raw = typeof options.body === "string" ? options.body : "{}";
+        const body = JSON.parse(raw) as { username: string; password: string };
+        if (body.username === "admin" && body.password === "secret") {
+          signedIn = true;
+          return Promise.resolve({
+            authenticated: true,
+            username: "admin",
+            auth_method: "session",
+          });
+        }
+        return Promise.reject(new ApiError(401, "Invalid username or password"));
+      }
+      if (path === "/auth/logout" && options?.method === "POST") {
+        signedIn = false;
+        return Promise.resolve({ authenticated: false, username: null, auth_method: null });
+      }
+      if (path === "/health") return Promise.resolve({ status: "ok" });
+      if (path === "/dashboard") return Promise.resolve(dashboard);
+      return Promise.reject(new Error(`Unhandled API path: ${path}`));
+    });
+
+    renderApp("/");
+
+    expect(await screen.findByRole("heading", { name: "Sign in to Dockflare" })).toBeInTheDocument();
+    expect(mockApiFetch.mock.calls.some(([p]) => p === "/dashboard")).toBe(false);
+
+    // Invalid login shows inline error
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "admin" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid username or password (HTTP 401)",
+    );
+
+    // Valid login unlocks dashboard
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(
+      await screen.findByRole("link", { name: "98.40.139.139 MacBook · arm64" }),
+    ).toBeInTheDocument();
+
+    // Sign out returns cleanly to login page
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("heading", { name: "Sign in to Dockflare" })).toBeInTheDocument();
   });
 });

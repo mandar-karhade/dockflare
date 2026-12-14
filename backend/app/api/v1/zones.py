@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from app.api.deps import get_cf_client
 
@@ -19,7 +19,7 @@ async def list_zones(account_id: str | None = Query(default=None)) -> dict[str, 
     if not account_id:
         accounts = await client.list_accounts()
         if not accounts:
-            return {"error": "No accounts found", "zones": []}
+            raise HTTPException(502, "No Cloudflare accounts accessible for the configured token")
         account_id = accounts[0]["id"]
 
     zones = await client.list_zones(account_id)

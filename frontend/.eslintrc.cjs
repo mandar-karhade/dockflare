@@ -6,7 +6,15 @@ module.exports = {
     "plugin:@typescript-eslint/strict-type-checked",
     "plugin:react-hooks/recommended",
   ],
-  ignorePatterns: ["dist", ".eslintrc.cjs", "postcss.config.js"],
+  ignorePatterns: [
+    "dist",
+    ".eslintrc.cjs",
+    "postcss.config.js",
+    "postcss.config.cjs",
+    "tailwind.config.cjs",
+    "vite.config.ts",
+    "vitest.config.ts",
+  ],
   parser: "@typescript-eslint/parser",
   parserOptions: {
     project: true,
