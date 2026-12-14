@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import platform
+import socket
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import httpx
 import structlog
@@ -91,3 +94,26 @@ async def get_local_public_ip(*, force: bool = False) -> str | None:
 def reset_public_ip_cache() -> None:
     """Reset the module-level public IP cache (primarily for tests)."""
     _public_ip_cache.invalidate()
+
+
+def resolve_local_host_id(
+    db_path: str | Path,
+    inventory: dict[str, str],
+    local_public_ip: str | None,
+) -> str:
+    """Resolve a stable identifier for this host (inventory synonym or local hostname)."""
+    state_path = Path(db_path).parent / "deployment-https.json"
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text())
+            deploy_ip = state.get("ip") if isinstance(state, dict) else None
+            if isinstance(deploy_ip, str) and deploy_ip in inventory:
+                return inventory[deploy_ip]
+        except (OSError, ValueError) as exc:
+            logger.debug("host_info.deploy_state_read_failed", error=str(exc))
+
+    if local_public_ip and local_public_ip in inventory:
+        return inventory[local_public_ip]
+
+    hostname = socket.gethostname().split(".")[0].strip()
+    return hostname or "local"

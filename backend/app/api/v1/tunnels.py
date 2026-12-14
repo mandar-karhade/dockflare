@@ -17,11 +17,16 @@ from pydantic import BaseModel, field_validator
 
 from app.api.deps import get_cf_client, get_cf_tunnel_cache, get_settings
 from app.clients.cloudflare.models import owns_tunnel_cname
-from app.core import labels as lbl
+from app.clients.docker.helpers import sidecar_name
+from app.server_inventory import load_inventory_map
 from app.services.dns_sync import build_zone_map, delete_owned_tunnel_dns, resolve_zone_id
-from app.services.host_info import get_local_arch, get_local_public_ip
+from app.services.host_executor import (
+    remove_sidecars_for_tunnel,
+    resolve_remote_target_host,
+    spawn_sidecar,
+)
+from app.services.host_info import get_local_arch, get_local_public_ip, resolve_local_host_id
 from app.services.sidecar_discovery import (
-    build_sidecar_labels,
     discover_local_sidecars,
     parse_connectors,
 )
@@ -72,14 +77,17 @@ async def list_tunnels(account_id: str | None = Query(default=None)) -> dict[str
         if not account_id:
             raise HTTPException(502, "No Cloudflare accounts accessible for the configured token")
 
-    from app.api.deps import get_docker_client
+    async def _list_local_containers() -> list[dict[str, Any]]:
+        if not get_settings().docker_host.strip():
+            return []
+        from app.api.deps import get_docker_client
 
-    docker = get_docker_client()
+        return await get_docker_client().list_containers()
 
     local_public_ip, cached_tunnels, all_containers = await asyncio.gather(
         get_local_public_ip(),
         cache.get_all(client, account_id),
-        docker.list_containers(),
+        _list_local_containers(),
     )
     local_arch = get_local_arch()
     local_sidecar_info = discover_local_sidecars(all_containers)
@@ -172,11 +180,21 @@ class TunnelCreateRequest(BaseModel):
     name: str
     primary_compose_project: str | None = None
     primary_compose_service: str | None = None
+    host_id: str | None = None
+
+
+async def _current_local_host_id() -> str:
+    inventory = load_inventory_map()
+    local_ip = await get_local_public_ip() if inventory else None
+    return resolve_local_host_id(get_settings().db_path, inventory, local_ip)
 
 
 @router.post("")
 async def create_tunnel(body: TunnelCreateRequest) -> dict[str, Any]:
-    """Create a new CF tunnel and spawn a cloudflared sidecar."""
+    """Create a new CF tunnel and spawn a cloudflared sidecar locally or on a target Agent."""
+    local_host_id = await _current_local_host_id()
+    target_agent = resolve_remote_target_host(body.host_id, local_host_id=local_host_id)
+
     client = get_cf_client()
     account_id = await _require_account_id(client)
 
@@ -191,43 +209,33 @@ async def create_tunnel(body: TunnelCreateRequest) -> dict[str, Any]:
     # Fetch token
     token = await client.get_tunnel_token(account_id, tunnel_id)
 
-    # Spawn cloudflared sidecar
-    from app.api.deps import get_docker_client
-    from app.clients.docker.helpers import resolve_compose_networks, sidecar_name
-
-    docker = get_docker_client()
+    # Spawn cloudflared sidecar on target host (local Docker or connected Agent)
     project = body.primary_compose_project or "standalone"
     service = body.primary_compose_service or body.name
     container_name = sidecar_name(project, service)
 
-    networks = await resolve_compose_networks(
-        docker,
-        body.primary_compose_project,
-        body.primary_compose_service,
-    )
-
-    sidecar_labels = build_sidecar_labels(
+    spawned = await spawn_sidecar(
+        target_agent_host_id=target_agent,
+        local_host_id=local_host_id,
+        name=container_name,
+        image=get_settings().cloudflared_image,
+        token=token,
         tunnel_id=tunnel_id,
         tunnel_name=body.name,
         project=project,
         service=service,
-    )
-
-    sidecar = await docker.spawn_cloudflared(
-        name=container_name,
-        image=get_settings().cloudflared_image,
-        token=token,
-        networks=networks,
-        labels=sidecar_labels,
+        compose_project=body.primary_compose_project,
+        compose_service=body.primary_compose_service,
     )
     await get_cf_tunnel_cache().refresh_tunnel(client, account_id, tunnel_id)
 
     return {
         "tunnel_id": tunnel_id,
         "name": body.name,
-        "sidecar_container_id": sidecar["Id"][:12],
-        "sidecar_name": container_name,
-        "networks": networks,
+        "sidecar_container_id": spawned.sidecar_container_id,
+        "sidecar_name": spawned.sidecar_name,
+        "networks": spawned.networks,
+        "host_id": spawned.host_id,
         "status": "created",
     }
 
@@ -242,19 +250,14 @@ async def delete_tunnel(tunnel_id: str) -> dict[str, Any]:
 async def _delete_tunnel(tunnel_id: str) -> dict[str, Any]:
     client = get_cf_client()
     account_id = await _require_account_id(client)
+    local_host_id = await _current_local_host_id()
 
-    # Find and stop sidecar container
-    from app.api.deps import get_docker_client
-
-    docker = get_docker_client()
-    sidecars = await docker.find_by_label(lbl.TUNNEL_CF_ID, tunnel_id)
-    for s in sidecars:
-        cid = s["Id"]
-        try:
-            await docker.stop_container(cid)
-            await docker.remove_container(cid, force=True)
-        except Exception as exc:
-            logger.warning("tunnels.sidecar_cleanup_failed", container_id=cid, error=str(exc))
+    # Find and stop sidecar container on whichever host owns it (local or connected Agent)
+    await remove_sidecars_for_tunnel(
+        tunnel_id,
+        local_host_id=local_host_id,
+        best_effort=True,
+    )
 
     # Delete DNS records for this tunnel's ingress
     try:
@@ -482,6 +485,7 @@ class ImportTunnelRequest(BaseModel):
     spawn_sidecar: bool = False
     target_compose_project: str | None = None
     target_compose_service: str | None = None
+    host_id: str | None = None
 
 
 @router.post("/import")
@@ -492,6 +496,11 @@ async def import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
 
 
 async def _import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
+    local_host_id = await _current_local_host_id()
+    target_agent: str | None = None
+    if body.spawn_sidecar:
+        target_agent = resolve_remote_target_host(body.host_id, local_host_id=local_host_id)
+
     client = get_cf_client()
     account_id = await _require_account_id(client)
 
@@ -550,39 +559,28 @@ async def _import_tunnel_config(body: ImportTunnelRequest) -> dict[str, Any]:
         "status": "imported",
     }
 
-    # 4. Optionally spawn sidecar
+    # 5. Optionally spawn sidecar on local Docker or target Agent
     if body.spawn_sidecar:
         token = await client.get_tunnel_token(account_id, tunnel_id)
-
-        from app.api.deps import get_docker_client
-        from app.clients.docker.helpers import resolve_compose_networks, sidecar_name
-
-        docker = get_docker_client()
         project = body.target_compose_project or "standalone"
         service = body.target_compose_service or body.tunnel_name
         container_name = sidecar_name(project, service)
 
-        networks = await resolve_compose_networks(
-            docker,
-            body.target_compose_project,
-            body.target_compose_service,
-        )
-
-        sidecar_labels = build_sidecar_labels(
+        spawned = await spawn_sidecar(
+            target_agent_host_id=target_agent,
+            local_host_id=local_host_id,
+            name=container_name,
+            image=get_settings().cloudflared_image,
+            token=token,
             tunnel_id=tunnel_id,
             tunnel_name=body.tunnel_name,
             project=project,
             service=service,
+            compose_project=body.target_compose_project,
+            compose_service=body.target_compose_service,
         )
-
-        sidecar = await docker.spawn_cloudflared(
-            name=container_name,
-            image=get_settings().cloudflared_image,
-            token=token,
-            networks=networks,
-            labels=sidecar_labels,
-        )
-        result["sidecar_container_id"] = sidecar["Id"][:12]
+        result["sidecar_container_id"] = spawned.sidecar_container_id
+        result["host_id"] = spawned.host_id
     await get_cf_tunnel_cache().refresh_tunnel(client, account_id, tunnel_id)
 
     return result
@@ -628,25 +626,17 @@ async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
         _save_recovery_file, Path(get_settings().db_path).parent, tunnel_id, tunnel_name, config
     )
 
-    # 2. Find existing sidecar info before deleting
-    from app.api.deps import get_docker_client
-    from app.clients.docker.helpers import get_networks, resolve_compose_networks, sidecar_name
-
-    docker = get_docker_client()
-    old_sidecars = await docker.find_by_label(lbl.TUNNEL_CF_ID, tunnel_id)
-    old_sidecar_project: str | None = None
-    old_sidecar_service: str | None = None
-    old_sidecar_networks: list[str] = []
-    for s in old_sidecars:
-        sl = s.get("Config", {}).get("Labels", {})
-        old_sidecar_project = sl.get(lbl.TARGET_PROJECT)
-        old_sidecar_service = sl.get(lbl.TARGET_SERVICE)
-        old_sidecar_networks = [n for n in get_networks(s) if n != "bridge"]
-
-    # 3. Stop and remove old sidecar
-    for s in old_sidecars:
-        await docker.stop_container(s["Id"])
-        await docker.remove_container(s["Id"], force=True)
+    # 2. Stop & remove existing sidecar on whichever host owns it (local or connected Agent)
+    local_host_id = await _current_local_host_id()
+    removed = await remove_sidecars_for_tunnel(
+        tunnel_id,
+        local_host_id=local_host_id,
+        best_effort=False,
+    )
+    old_sidecar_project = removed.project
+    old_sidecar_service = removed.service
+    old_sidecar_networks = list(removed.networks)
+    target_agent = removed.host_id if removed.is_remote else None
 
     await client.delete_tunnel(account_id, tunnel_id)
 
@@ -694,32 +684,32 @@ async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
             )
             dns_updates.append({"hostname": hostname, "status": "created"})
 
-    # 8. Spawn new sidecar
-    token = await client.get_tunnel_token(account_id, new_tunnel_id)
-    project = old_sidecar_project or "standalone"
-    service = old_sidecar_service or tunnel_name
-    container_name = sidecar_name(project, service)
+    # 8. Spawn new sidecar on the same host (local or remote Agent)
+    sidecar_container_id: str | None = None
+    spawned_host_id: str | None = target_agent
+    if target_agent is not None or get_settings().docker_host.strip():
+        token = await client.get_tunnel_token(account_id, new_tunnel_id)
+        project = old_sidecar_project or "standalone"
+        service = old_sidecar_service or tunnel_name
+        container_name = sidecar_name(project, service)
 
-    networks = old_sidecar_networks or await resolve_compose_networks(
-        docker,
-        old_sidecar_project,
-        old_sidecar_service,
-    )
+        spawned = await spawn_sidecar(
+            target_agent_host_id=target_agent,
+            local_host_id=local_host_id,
+            name=container_name,
+            image=get_settings().cloudflared_image,
+            token=token,
+            tunnel_id=new_tunnel_id,
+            tunnel_name=tunnel_name,
+            project=project,
+            service=service,
+            compose_project=old_sidecar_project,
+            compose_service=old_sidecar_service,
+            networks=old_sidecar_networks,
+        )
+        sidecar_container_id = spawned.sidecar_container_id
+        spawned_host_id = spawned.host_id
 
-    sidecar_labels = build_sidecar_labels(
-        tunnel_id=new_tunnel_id,
-        tunnel_name=tunnel_name,
-        project=project,
-        service=service,
-    )
-
-    new_sidecar = await docker.spawn_cloudflared(
-        name=container_name,
-        image=get_settings().cloudflared_image,
-        token=token,
-        networks=networks,
-        labels=sidecar_labels,
-    )
     get_cf_tunnel_cache().invalidate_tunnel(account_id, tunnel_id)
     await get_cf_tunnel_cache().refresh_tunnel(client, account_id, new_tunnel_id)
 
@@ -729,6 +719,7 @@ async def _recreate_tunnel(tunnel_id: str) -> dict[str, Any]:
         "name": tunnel_name,
         "ingress_count": len(ingress_rules),
         "dns": dns_updates,
-        "sidecar_container_id": new_sidecar["Id"][:12],
+        "sidecar_container_id": sidecar_container_id,
+        "host_id": spawned_host_id,
         "status": "recreated",
     }
